@@ -1,91 +1,127 @@
 # Economics Monitor
 
-An economics dashboard and stock screener that run entirely on your own
-PC. Everything is free. Nothing leaves your machine.
+**A self-hosted economics dashboard and value screener: 138 series from 11 public data sources, every number scored against its own history, cross-country wealth data from six central banks, and a 4,500-stock screener — built in plain Node with no framework, no database, and no server, so it runs on any PC and nothing leaves it.**
 
-**Educational only.** It describes conditions and documented historical
-tendencies. It does not recommend securities or trades and is not investment
-advice.
+![Dashboard](docs/screenshots/dashboard-hero.png)
+
+Everything on this page updates itself hourly. Every cell is coloured by its percentile within that series' full history, so the page answers "is this normal?" before you've read a number. The ◆ marks readings in the top or bottom 10% ever.
+
+---
+
+## What it does
+
+**Reads the whole board and writes the summary.** A rule engine detects named conditions from ~30 signals (an inflation impulse, complacent credit pricing, a K-shaped consumer, fiscal dominance), flags the places two indicators contradict each other, and states what has historically followed — with base rates, and with the exceptions.
+
+![Auto desk note](docs/screenshots/desk-note.png)
+
+**Tracks who holds the wealth, not just how much there is.** US concentration from the Federal Reserve's distributional accounts, then the same measures from the ECB, Statistics Canada, and the World Inequality Database — including Piketty's β (private wealth ÷ national income), the capital share of income, and public wealth — with the sources kept honest: Canada publishes quintiles, the ECB stops at the top 5%, so the page says compare each country to its own past rather than pretending the numbers line up.
+
+![Wealth and inequality](docs/screenshots/wealth-inequality.png)
+
+**Checks assumptions against data instead of repeating them.** Cross-country scatters with the actual correlation printed on each — and annotated outliers explaining *why* a dot is where it is. This section produced the project's most useful finding (below).
+
+![Assumptions worth checking](docs/screenshots/assumptions.png)
+
+**Follows the money and the debt.** Federal spending by function back to 1959 as a share of the budget; sovereign debt for 194 countries with IMF projections to 2031; the foreign holders of US Treasuries and how their positions changed.
+
+![Federal spending](docs/screenshots/federal-spending.png)
+
+![Sovereign debt](docs/screenshots/sovereign-debt.png)
+
+**Finds the past months that most resemble today** across eleven normalised indicators, and shows what followed each one — with a sample-size warning, because five analogs is a story, not a forecast.
+
+![Historical analogs](docs/screenshots/historical-analogs.png)
+
+**Charts everything, grouped, with recession shading**, including margin debt marked against its three prior cycle peaks.
+
+![Charts](docs/screenshots/charts-us-economy.png)
+
+![Stock indices and margin debt](docs/screenshots/charts-indices.png)
+
+**And screens 4,500 US stocks** on sixteen value, quality and momentum tests, with the metrics in-row — net margin coloured against the *sector median*, debt/equity, forward P/E, insider buying, dilution — plus warnings the raw ratios can't give you: commodity peaks, forecast earnings cliffs, and profits not backed by cash. Everything flagged on a row compresses into one hover chip.
+
+![Screener](docs/screenshots/screener.png)
+
+---
+
+## Things it found
+
+These are results the dashboard produced that I didn't expect going in — the reason for building instruments rather than reading summaries.
+
+- **Homeownership and inequality: the answer depends entirely on which "inequality."** Across EU countries, homeownership correlates with *wealth* inequality at **−0.58** (more owners, more equal) and with *income* inequality at **+0.04** (nothing at all). Germany is the sharpest case: lowest homeownership in Europe at 47%, and the *highest* wealth Gini at 72 — because owning a home changes what you own, not what you earn. Same countries, same question, opposite answers depending on the word.
+- **The US is first in the OECD for top-10% wealth share, at 75.1%**, ten-plus points clear of every peer. Denmark appears to beat it on the top-1% measure, and the page explains why that's an artefact: Danish households' mortgage debt pushes the bottom 40% to a *negative* wealth share, which inflates measured concentration. Check the bottom-40% figure before trusting any ranking.
+- **Margin debt is 4.36% of GDP (July 2026), off a June peak of 4.62% — both above the 2000 peak (2.8%), 2007 (2.6%), and 2021 (3.8%)** — and up 39% in a year, having run above 50% in June. In both 2000 and 2021 the market topped within months of year-over-year growth crossing 50%. The chart carries those three peaks as marks so today's reading is always seen against what the level preceded.
+- **Health spending vs life expectancy correlates at 0.18 across all countries — and turns negative (−0.28) among the 35 richest.** The US is the extreme: highest spending on earth at 16.7% of GDP, lowest life expectancy of any rich country at 78.9 years. Three injury causes — overdoses, firearms, vehicles — account for ~69% of the gap.
+- **Defense fell from 48.7% of federal spending in 1959 to 12.1% in 2024; health rose from 2.6% to 30.5%.** Sixty years of steady reallocation, not one event. Prison spending, 92% state and local, quintupled as a share of GDP from 1959 to 2010 then eased.
+- **The UK's top 1% held 68% of all wealth in 1820 and 21% in 2024** — two centuries of the aristocracy's decline on one line, the deepest history anywhere on the page.
+
+---
+
+## What building it required
+
+The interesting work was rarely the charts. It was making eleven sources with eleven different ideas of a "date," a "country," and a "Gini" tell one story without lying.
+
+- **Source discipline.** World Bank and Eurostat both publish a "Gini" for Germany — 33.7 and 29.5 — because they use different equivalence scales. Every cross-country panel is pinned to a single source, because correlating one against the other measures methodology and calls it a finding.
+- **Data-quality guards with named failure cases.** Yahoo stamps a monthly bar at local midnight, so Tokyo's March bar arrives as February 28 in UTC — every Asian series was a month early and the FTSE had two Marches across the daylight-saving switch. Yahoo also returns literal zeros for holiday bars; a chart once showed the Nikkei dropping to 0 and back. Bars are now dated in exchange-local time, impossible values are dropped with a logged warning, and stale series fall off the page instead of posing as current.
+- **API quirks, each caught by verification rather than luck.** Statistics Canada returns requested vectors sorted by ID, not request order — positional matching handed the "top quintile share" label the mean-dollars series. World Bank aggregates ("OECD members", "North America") carry ordinary country codes and had to be excluded through the country registry's region flag. Eurostat rejects any query whose dimensions it didn't declare, so each dataset's structure is discovered first.
+- **Frequency-aware staleness.** A flat 30-month cutoff silently dropped every annual series two and a half years into a normal publication cycle. The allowance is now three times each series' own observation gap.
+- **Honest labels.** Canada's "top 20%" is a quintile and is labelled so; WID estimates are marked "(WID)"; Canadian dollars render as `C$`; a mean is called a mean. A number that reads wrong is worse than a missing one.
+- **Zero dependencies beyond one npm package** (`yahoo-finance2`). The charts are hand-written SVG. The site is two static HTML files. A smoke test renders every chart headlessly and fails on a NaN coordinate or a missing section.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph sources [Free public APIs]
+        FRED[FRED · 90 series]
+        YH[Yahoo · indices, FX, commodities, 4,500 stocks]
+        INTL[ECB · StatCan · OWID/WID · World Bank · Eurostat · OECD]
+        GOV[IMF · Treasury TIC · FINRA · BEA]
+    end
+    sources --> fetch[fetch-*.mjs\nper-source caches\nquality guards]
+    fetch --> data[(data/*.json\none file per series)]
+    data --> build[build-dashboard.mjs\npercentiles · analogs · rule engine\ncross-country correlations]
+    data --> screen[build-screener.mjs\n16 tests · sector medians · cycle flags]
+    build --> html[dashboard.html]
+    screen --> html2[screener.html]
+    build --> alerts[check-alerts.mjs\nedge-triggered ntfy pushes]
+    task[Task Scheduler\nhourly · daily] --> fetch
+```
+
+Everything is a plain `.mjs` script reading and writing JSON files. There is nothing to deploy and nothing to keep running.
+
+---
 
 ## Install (Windows)
 
-1. **Install Node.js** from https://nodejs.org — click through the installer,
-   defaults are fine.
-2. **Download this repo**: green **Code** button above → **Download ZIP** →
-   unzip it anywhere you like.
-3. **Double-click `setup.bat`** in that folder.
+1. **Install Node.js** from https://nodejs.org — click through the installer.
+2. **Download this repo**: green **Code** button → **Download ZIP** → unzip anywhere.
+3. **Double-click `setup.bat`**.
 
-Setup asks for one thing: a **free FRED API key** (it shows you the link —
-signup takes a minute). It then offers to set up automatic updates
-(dashboard refreshes hourly, screener rebuilds daily), builds everything, and
-puts an **Economics Monitor** shortcut on your desktop.
+Setup asks for one thing — a free FRED API key (it shows the link; signup takes a minute) — then offers hourly auto-updates, builds everything, and puts an **Economics Monitor** shortcut on the desktop. The screener is a separate opt-in because its first build downloads data for 4,500 companies (1–2 hours); say no and nothing screener-related ever runs.
 
-That's it. Double-click the shortcut. The page refreshes itself.
-
-The stock screener is **optional, asked separately during setup** — say no and
-nothing screener-related ever runs or downloads. Say yes and its first build
-(data for ~4,500 companies, 1–2 hours) runs in the background or overnight;
-after the first time it's fast. Changed your mind either way? Just re-run
-`setup.bat`.
-
-## What you're looking at
-
-**The dashboard**: ~130 economic and market series, each scored against its own
-full history so every number answers "is this normal?" at a glance. Charts with
-recession shading, sector heat tables, which past months most resembled today
-(and what followed), sovereign debt for 194 countries, wealth concentration
-across six countries' central-bank data, margin debt against its prior bubble
-peaks, where federal spending actually goes (back to 1959), and a plain-English
-summary of what it adds up to. Hover anything for an explanation.
-
-**The screener**: ~4,500 US stocks scored on value, quality and momentum, with
-the numbers in-row: P/E, forward P/E, EV/EBITDA, P/B, debt/equity, net margin
-coloured against its own sector's median, ROE, insider buying, dilution, and
-warnings for commodity peaks, forecast earnings cliffs and profits not backed
-by cash. Everything wrong with a row is compressed into one hover chip.
+Mac/Linux: everything except the FINRA margin fetch is plain Node — `npm install`, copy `config.example.json` to `config.json` with your key, run the `fetch-*.mjs` scripts, then `node build-dashboard.mjs`.
 
 ## Phone alerts (optional)
 
-If you give setup an [ntfy.sh](https://ntfy.sh) topic, your phone gets a push
-notification when something actually changes — not on a schedule, only on
-changes, so a quiet week is a quiet phone:
+Give setup an [ntfy.sh](https://ntfy.sh) topic and your phone is told only when something *changes*: the Fed moves rates (detected from the target-rate series itself), the regime label flips, a risk flag turns on or off, a release day starts, or a market-relevant presidential post appears. A quiet week is a quiet phone.
 
-- **The Fed moves rates** — detected from the data itself (the target rate
-  series changing by 0.125+), usually within the hour, high priority
-- **The regime label changes** — the dashboard's one-line summary of conditions
-  (e.g. easing-while-inflation-rises) flips to something else
-- **A risk flag turns on or off** — inverted yield curve, credit spreads
-  blowing out, claims trending up, and the rest of the dashboard's warning
-  chips; you're told which flag and what else is currently active
-- **A release day starts** — one morning ping on CPI / jobs-report / FOMC days
-  so a big print doesn't catch you blind
-- **A market-relevant Trump post** — his feed is polled hourly for
-  market-moving keywords (tariffs, the Fed, taxes...); new matches get pushed,
-  capped at 3 per run
+## Data sources
 
-Setup: install the free ntfy app (Android/iPhone), subscribe in the app to a
-topic name you invent, and give setup the same name. No account needed. The
-topic name is effectively a password — anyone who knows it can see your
-alerts — so make it long and random. A test notification confirms the wiring
-on first run; alerts only fire while the hourly update task is on (they ride
-the same refresh).
+| Source | What | Key |
+|---|---|---|
+| FRED (St. Louis Fed) | US and world macro series, BEA spending by function | free key |
+| Yahoo Finance | indices, commodities, FX, stock fundamentals | none |
+| FINRA | margin debt, monthly | none |
+| IMF DataMapper | debt/GDP, 194 countries, projections to 2031 | none |
+| US Treasury TIC | foreign holders of Treasuries | none |
+| ECB Data Portal | euro-area distributional wealth accounts | none |
+| Statistics Canada | wealth quintiles, quarterly | none |
+| Our World in Data | World Inequality Database shares (UK/JP/AU) | none |
+| World Bank · Eurostat · OECD (via DBnomics) | cross-country indicators, wealth shares | none |
 
-## Notes
+Your key lives in `config.json`, which is gitignored. Nothing is uploaded anywhere.
 
-- **Your key stays yours.** `config.json` lives only on your PC and is
-  gitignored.
-- **Mac/Linux**: no one-click setup, but everything except the FINRA margin
-  fetch is plain Node — `npm install`, copy `config.example.json` to
-  `config.json` with your key, then run the `fetch-*.mjs` scripts and
-  `node build-dashboard.mjs` / `node build-screener.mjs`.
-- **Data sources**: FRED (the one key), plus Yahoo, FINRA, IMF, US Treasury,
-  ECB, Statistics Canada, World Bank, Eurostat, OECD/DBnomics and Our World in
-  Data — all keyless. Bad data is guarded against: impossible price bars are
-  dropped with a logged warning, foreign bars are dated in exchange-local time,
-  and stale series are removed from the page rather than shown as current.
-- **Undo automatic updates**: delete the `MacroMonitor` and `MacroScreener`
-  tasks in Windows Task Scheduler.
-- An optional `notes.json` (explained on the screener page) records findings
-  from actually reading about a company — a pending takeover, an expiring
-  licence — and overrides the numeric columns. It's gitignored; your research
-  stays yours.
+---
+
+*Educational. It describes conditions and documented historical tendencies with base rates and exceptions. It does not recommend securities or trades and is not investment advice.*
