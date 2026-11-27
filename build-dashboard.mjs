@@ -512,21 +512,53 @@ const recBands = [];
 
 // ── regime + risk chips ─────────────────────────────────────────────────────
 const growth = g('GDPNOW')?.latest ?? g('A191RL1Q225SBEA')?.latest ?? null;
-const infl = g('CPILFESL')?.latest ?? g('CPIAUCSL')?.latest ?? null;
+// Inflation is the HIGHER of core and headline CPI. Core alone strips out
+// energy: in late 2026 headline ran 3.7% on a $97 oil price while core sat at
+// 2.6%, and a core-only rule printed "Goldilocks" on a page flagging an oil shock.
+const coreInfl = g('CPILFESL')?.latest ?? null;
+const headInfl = g('CPIAUCSL')?.latest ?? null;
+const infl = coreInfl == null ? headInfl : headInfl == null ? coreInfl : Math.max(coreInfl, headInfl);
 const curve = g('T10Y2Y')?.latest ?? null;
 const ff = g('FEDFUNDS');
 const fedDelta6 = ff ? delta(ff.pts, 6) : null;
 
+// Each input falls into a band: growth low / mid / high, inflation ok / hot.
+// An input must cross a cutoff by the buffer before its band changes. GDPNow
+// swings by more than a point inside a quarter, and without the buffer a 0.1
+// revision around 2.5 flips the label back and forth. The previous bands come
+// from the last snapshot.json; with no snapshot the plain cutoffs apply.
+const GROWTH_CUTS = [0.5, 2.5], GROWTH_BUF = 0.25;
+const INFL_CUTS = [3.0], INFL_BUF = 0.15;
+function band(v, cuts, buf, prev) {
+    const adj = cuts.map((c, j) => prev == null ? c : (j >= prev ? c + buf : c - buf));
+    return adj.filter(c => v >= c).length;
+}
+let prevBands = null;
+try { prevBands = JSON.parse(readFileSync(new URL('./snapshot.json', import.meta.url), 'utf8')).regimeBands ?? null; } catch (_) {}
+const growthBand = growth == null ? null : band(growth, GROWTH_CUTS, GROWTH_BUF, prevBands?.growth ?? null);
+const inflBand = infl == null ? null : band(infl, INFL_CUTS, INFL_BUF, prevBands?.infl ?? null);
+
 function regime() {
-    if (growth == null || infl == null) return ['AWAITING DATA', 'muted'];
-    if (growth < 0.5 && infl > 3) return ['STAGFLATION WATCH', 'bad'];
-    if (growth < 0.5) return ['RECESSION WATCH', 'bad'];
-    if (growth >= 2.5 && infl <= 3) return ['GOLDILOCKS EXPANSION', 'good'];
-    if (growth >= 2.5) return ['RUNNING HOT', 'warn'];
-    if (infl > 3) return ['STICKY-INFLATION SLOWDOWN', 'warn'];
-    return ['MODERATE EXPANSION', 'good'];
+    if (growthBand == null || inflBand == null) return ['AWAITING DATA', 'muted'];
+    const hot = inflBand === 1;
+    if (growthBand === 0) return hot ? ['STAGFLATION WATCH', 'bad'] : ['RECESSION WATCH', 'bad'];
+    if (growthBand === 2) return hot ? ['RUNNING HOT', 'warn'] : ['GOLDILOCKS EXPANSION', 'good'];
+    return hot ? ['STICKY-INFLATION SLOWDOWN', 'warn'] : ['MODERATE EXPANSION', 'good'];
 }
 const [regimeLabel, regimeTone] = regime();
+
+// The two numbers behind the label, shown beside it so the reader can see how
+// close it is to changing.
+const growthSrc = g('GDPNOW') ? 'GDPNow' : 'real GDP';
+const inflWhich = infl == null ? '' : (headInfl != null && infl === headInfl ? 'headline' : 'core');
+const inflAsOf = (inflWhich === 'headline' ? g('CPIAUCSL') : g('CPILFESL'))?.asOf ?? '';
+const regimeInputs = (growth == null || infl == null) ? '' :
+    `growth ${growth.toFixed(1)}% · inflation ${infl.toFixed(1)}%`;
+const regimeTip = (growth == null || infl == null) ? 'Waiting for growth and inflation data.' :
+    `Growth is ${growthSrc}, ${growth.toFixed(2)}%. Cutoffs: under 0.5 is weak, 2.5 or more is strong. ` +
+    `Inflation is the higher of headline CPI (${headInfl != null ? headInfl.toFixed(2) + '%' : 'n/a'}) and core CPI (${coreInfl != null ? coreInfl.toFixed(2) + '%' : 'n/a'}), year over year, as of ${inflAsOf}. Cutoff: 3.0. ` +
+    `Right now the ${inflWhich} number is the higher one. ` +
+    `An input has to pass a cutoff by ${GROWTH_BUF} (growth) or ${INFL_BUF} (inflation) before the label changes, so small revisions do not flip it.`;
 
 const oil = g('DCOILWTICO'); const oilYoY = oil ? delta(oil.pts, 12) : null;
 const chips = [
@@ -932,7 +964,8 @@ details summary { cursor:pointer; color:var(--muted); margin:14px 0 6px; }
   <h1>ECONOMICS MONITOR <span style="color:var(--muted)">— real world · <a href="screener.html" style="color:var(--accent)">value screener →</a></span></h1>
   <span style="display:flex;gap:10px;align-items:center;">
     <span id="built" style="font-size:11px;color:var(--muted);" title="When this page was last rebuilt. Green = fresh (hourly task healthy). Red = the task may have stopped — run run.ps1 or: schtasks /run /tn MacroMonitor"></span>
-    <span class="regime ${regimeTone}">${esc(regimeLabel)}</span>
+    <span style="font-size:11px;color:var(--muted);cursor:help;border-bottom:1px dotted var(--muted);" title="${escA(regimeTip)}">${esc(regimeInputs)}</span>
+    <span class="regime ${regimeTone}" title="${escA(regimeTip)}">${esc(regimeLabel)}</span>
   </span>
 </div>
 <div class="chips">
@@ -1541,6 +1574,8 @@ writeFileSync(new URL('./dashboard.html', import.meta.url), html);
 writeFileSync(new URL('./snapshot.json', import.meta.url), JSON.stringify({
     at: new Date().toISOString(),
     regime: regimeLabel,
+    regimeBands: { growth: growthBand, infl: inflBand },
+    regimeInputs: { growth, infl, core: coreInfl, headline: headInfl },
     chips: chips.map(([label, on]) => ({ label, on: !!on })),
     values: Object.fromEntries(payload.series.map(s => [s.id, { label: s.label, v: +s.latest.toFixed(s.dec), unit: s.unit }])),
 }, null, 2));
