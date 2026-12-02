@@ -116,6 +116,17 @@ export const SERIES = [
     { id: 'COE',           label: 'Compensation of Employees',        unit: '$', kind: 'level', dec: 0, group: 'meta', optional: true },
     { id: 'FGNETWQ027S',   label: 'Federal Govt Net Worth',           unit: '$', kind: 'level', dec: 0, group: 'meta', optional: true },
     { id: 'SLGTPAQ027S',   label: 'State & Local Govt Net Worth',     unit: '$', kind: 'level', dec: 0, group: 'meta', optional: true },
+    // ── Inputs for the "for workers" readout in the header ───────────────────
+    // Pay by level is the BLS household survey: usual weekly pay of full-time
+    // wage and salary workers, in current dollars, quarterly. Nothing outside
+    // BLS publishes pay by level through an API. The other inputs avoid BLS
+    // surveys: continued claims are counts from state unemployment offices,
+    // ADP counts the paychecks it processes, population is the Census estimate.
+    { id: 'LEU0252911300Q', label: 'Weekly Pay, 25th Percentile',  unit: '$', kind: 'level', dec: 0, group: 'meta', optional: true },
+    { id: 'LEU0252881500Q', label: 'Weekly Pay, Median',           unit: '$', kind: 'level', dec: 0, group: 'meta', optional: true },
+    { id: 'CCSA',           label: 'Continued Jobless Claims',     unit: '',  kind: 'level', dec: 0, group: 'meta', optional: true },
+    { id: 'ADPMNUSNERSA',   label: 'Private Payroll Jobs (ADP)',   unit: '',  kind: 'level', dec: 0, group: 'meta', optional: true },
+    { id: 'POPTHM',         label: 'US Population',                unit: 'k', kind: 'level', dec: 0, group: 'meta', optional: true },
     // ── Euro-area distributional wealth (ECB DWA via fetch-intl.mjs) ──────────
     // Same measures as the Fed's WFRB* series above, from the euro area's own
     // central bank, quarterly since 2011. ECB publishes nothing finer than the

@@ -1,6 +1,6 @@
 # Economics Monitor
 
-**A self-hosted economics dashboard and value screener: 138 series from 11 public data sources, every number scored against its own history, cross-country wealth data from six central banks, and a 4,500-stock screener — built in plain Node with no framework, no database, and no server, so it runs on any PC and nothing leaves it.**
+**A self-hosted economics dashboard and value screener: 143 series from 11 public data sources, every number scored against its own history, cross-country wealth data from six central banks, and a 4,500-stock screener — built in plain Node with no framework, no database, and no server, so it runs on any PC and nothing leaves it.**
 
 ![Dashboard](docs/screenshots/dashboard-hero.png)
 
@@ -9,6 +9,8 @@ Everything on this page updates itself hourly. Every cell is coloured by its per
 ---
 
 ## What it does
+
+**Gives two verdicts, because the economy and the people working in it can disagree.** The header carries a growth-and-inflation label for the economy. Beside it sits a second label for workers, counted from five numbers: pay after inflation for the bottom quarter and for the median worker, labor's share of national income, weeks spent on unemployment benefits, and private jobs per 100 residents. Three of the five come from outside the BLS surveys. Every number in the header shows its cutoff and its source on hover.
 
 **Reads the whole board and writes the summary.** A rule engine detects named conditions from ~30 signals (an inflation impulse, complacent credit pricing, a K-shaped consumer, fiscal dominance), flags the places two indicators contradict each other, and states what has historically followed — with base rates, and with the exceptions.
 
@@ -48,6 +50,7 @@ Everything on this page updates itself hourly. Every cell is coloured by its per
 
 These are results the dashboard produced that I didn't expect going in — the reason for building instruments rather than reading summaries.
 
+- **The economy label and the workers label disagree.** In December 2026 growth ran at 3.1% and new jobless claims sat in the lowest 1% of their history since 1967, so the economy read RUNNING HOT. The workers label read SQUEEZED: labor's share of national income was 59.3%, lower than 98% of quarters since 1947, median full-time pay fell 1.9% after inflation over the year, and a laid-off worker spent about 8.6 weeks on benefits, longer than 86% of months since 1967. Few people were being fired and few were being hired.
 - **Homeownership and inequality: the answer depends entirely on which "inequality."** Across EU countries, homeownership correlates with *wealth* inequality at **−0.58** (more owners, more equal) and with *income* inequality at **+0.04** (nothing at all). Germany is the sharpest case: lowest homeownership in Europe at 47%, and the *highest* wealth Gini at 72 — because owning a home changes what you own, not what you earn. Same countries, same question, opposite answers depending on the word.
 - **The US is first in the OECD for top-10% wealth share, at 75.1%**, ten-plus points clear of every peer. Denmark appears to beat it on the top-1% measure, and the page explains why that's an artefact: Danish households' mortgage debt pushes the bottom 40% to a *negative* wealth share, which inflates measured concentration. Check the bottom-40% figure before trusting any ranking.
 - **Margin debt is 4.36% of GDP (July 2026), off a June peak of 4.62% — both above the 2000 peak (2.8%), 2007 (2.6%), and 2021 (3.8%)** — and up 39% in a year, having run above 50% in June. In both 2000 and 2021 the market topped within months of year-over-year growth crossing 50%. The chart carries those three peaks as marks so today's reading is always seen against what the level preceded.

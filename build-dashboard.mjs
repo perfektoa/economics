@@ -93,6 +93,7 @@ function pctile(pts) {
 // flagged here at first. Jobless claims are Department of Labor, also not BLS.
 const BLS_SOURCED = new Set([
     'CPIAUCSL', 'CPILFESL', 'UNRATE', 'PAYEMS', 'CES0500000003', 'CUSR0000SEHA',
+    'PAY25R', 'PAY50R',
 ]);
 const BLS_NOTE = 'Published by the BLS. Sample sizes have been cut and response rates are falling — a swing of under 50 survey responses can move the unemployment rate by 0.1 point. Single-month moves in this series are weak evidence on their own.';
 
@@ -154,6 +155,7 @@ const DIR = {
     WFRBSTP1300: 'bad', WFRBST01122: 'bad', A006RE1Q156NBEA: 'good', WEALTHGDP: 'bad',
     RENTWAGE: 'bad', BETA: 'bad', CAPSHARE: 'bad', PUBWEALTH: 'good',
     MARGINGDP: 'bad',
+    PAY25R: 'good', PAY50R: 'good', LABORSHARE: 'good', BENWEEKS: 'bad', JOBSPER100: 'good',
     DWA_EA_T10: 'bad', DWA_DE_T10: 'bad', DWA_FR_T10: 'bad', DWA_IT_T10: 'bad', DWA_ES_T10: 'bad', DWA_NL_T10: 'bad',
     DWA_EA_B50: 'good', DWA_DE_B50: 'good', DWA_FR_B50: 'good', DWA_IT_B50: 'good', DWA_ES_B50: 'good', DWA_NL_B50: 'good',
     DWA_DE_MED: 'good', DWA_FR_MED: 'good', DWA_IT_MED: 'good', DWA_ES_MED: 'good',
@@ -510,6 +512,99 @@ const recBands = [];
     if (start !== null) recBands.push([start, NOW_YM]);
 }
 
+// ── for workers: pay, labor's share, and how hard it is to get hired ────────
+// The economy label measures output and prices. These five series measure who
+// gets the output and whether a person without a job can find one. They feed
+// the second header readout and get their own cells and charts.
+//
+// Sources. Pay by level is the BLS household survey deflated by CPI, so both
+// halves carry the BLS sampling warning. Nothing outside BLS publishes pay by
+// level through an API. The other three avoid BLS surveys: labor share is BEA
+// (employee compensation divided by national income), weeks on benefits is a
+// count from state unemployment offices, and jobs per 100 residents is ADP
+// paychecks divided by the Census population.
+{
+    const add = (id, label, unit, dec, pts) => {
+        if (pts.length < 8) return;
+        built[id] = {
+            id, label, unit, dec, group: 'work', derived: true, pts,
+            latest: pts[pts.length - 1][1], asOf: pts[pts.length - 1][0], stale: false,
+            d3: delta(pts, 3), d12: delta(pts, 12), p: pctile(pts), since: pts[0][0].slice(0, 4),
+        };
+    };
+
+    // Pay after inflation: change from the same quarter a year earlier. The pay
+    // series is not seasonally adjusted, so the same quarter is the only fair
+    // comparison. CPI is averaged over the quarter. October 2025 has no CPI
+    // (the shutdown), so two months of three are accepted.
+    const cpiQ = (m) => {
+        const y = +m.slice(0, 4), mo = +m.slice(5, 7);
+        const v = [];
+        for (let k = 0; k < 3; k++) {
+            const c = cpiIdx.get(y + '-' + String(mo + k).padStart(2, '0'));
+            if (c != null) v.push(c);
+        }
+        return v.length >= 2 ? v.reduce((a, b) => a + b, 0) / v.length : null;
+    };
+    const realPayYoY = (id) => {
+        const obs = load(id);
+        if (!obs) return [];
+        const pts = toMonthly(obs), idx = new Map(pts), out = [];
+        for (const [m, v] of pts) {
+            const pm = (+m.slice(0, 4) - 1) + m.slice(4);
+            const prev = idx.get(pm), c1 = cpiQ(m), c0 = cpiQ(pm);
+            if (prev && c1 && c0) out.push([m, ((v / prev) / (c1 / c0) - 1) * 100]);
+        }
+        return out;
+    };
+    add('PAY25R', 'Bottom-Quarter Weekly Pay, After Inflation (YoY)', '%', 1, realPayYoY('LEU0252911300Q'));
+    add('PAY50R', 'Median Weekly Pay, After Inflation (YoY)', '%', 1, realPayYoY('LEU0252881500Q'));
+
+    // Labor share: what employees are paid, as a share of national income.
+    const coe = load('COE'), ni = load('NICUR');
+    if (coe && ni) {
+        const n = new Map(toMonthly(ni));
+        add('LABORSHARE', 'Labor Share of National Income (BEA)', '%', 1,
+            toMonthly(coe).map(([m, v]) => n.get(m) ? [m, v / n.get(m) * 100] : null).filter(Boolean));
+    }
+
+    // Weeks on benefits: people still drawing unemployment benefits divided by
+    // people filing a new claim, each averaged over 13 weeks. Roughly how long
+    // a laid-off worker stays on benefits before finding work. It reads LOW at
+    // the start of a layoff wave, because new claims jump before the rolls do.
+    const ic = load('ICSA'), cc = load('CCSA');
+    if (ic && cc) {
+        const icAt = new Map(ic.map((o, i) => [o.d, i]));
+        const avg13 = (a, i) => { let s = 0; for (let k = i - 12; k <= i; k++) s += a[k].v; return s / 13; };
+        const weekly = [];
+        for (let i = 12; i < cc.length; i++) {
+            const j = icAt.get(cc[i].d);
+            if (j == null || j < 12) continue;
+            weekly.push({ d: cc[i].d, v: avg13(cc, i) / avg13(ic, j) });
+        }
+        add('BENWEEKS', 'Weeks on Unemployment Benefits', ' wks', 1, toMonthly(weekly));
+    }
+
+    // Private jobs per 100 residents. Nobody has to say whether they are
+    // looking for work, so a person who gave up counts as without a job, which
+    // the unemployment rate does not do. Population posts a month or two after
+    // ADP, so it is extended up to three months at its latest monthly growth.
+    // Holding it flat instead would overstate the ratio a little every month.
+    const adp = load('ADPMNUSNERSA'), pop = load('POPTHM');
+    if (adp && pop && pop.length > 2) {
+        const popPts = toMonthly(pop), p = new Map(popPts);
+        const [lastPopM, lastPop] = popPts[popPts.length - 1];
+        const popGrowth = lastPop / popPts[popPts.length - 2][1];
+        const popAt = (m) => {
+            if (p.has(m)) return p.get(m);
+            const ahead = monthsBetween(lastPopM, m);
+            return ahead > 0 && ahead <= 3 ? lastPop * Math.pow(popGrowth, ahead) : null;
+        };
+        add('JOBSPER100', 'Private Jobs per 100 Residents (ADP)', '', 2,
+            toMonthly(adp).map(([m, v]) => popAt(m) ? [m, v / (popAt(m) * 1000) * 100] : null).filter(Boolean));
+    }
+}
+
 // ── regime + risk chips ─────────────────────────────────────────────────────
 const growth = g('GDPNOW')?.latest ?? g('A191RL1Q225SBEA')?.latest ?? null;
 // Inflation is the HIGHER of core and headline CPI. Core alone strips out
@@ -559,6 +654,86 @@ const regimeTip = (growth == null || infl == null) ? 'Waiting for growth and inf
     `Inflation is the higher of headline CPI (${headInfl != null ? headInfl.toFixed(2) + '%' : 'n/a'}) and core CPI (${coreInfl != null ? coreInfl.toFixed(2) + '%' : 'n/a'}), year over year, as of ${inflAsOf}. Cutoff: 3.0. ` +
     `Right now the ${inflWhich} number is the higher one. ` +
     `An input has to pass a cutoff by ${GROWTH_BUF} (growth) or ${INFL_BUF} (inflation) before the label changes, so small revisions do not flip it.`;
+
+// ── second readout: how workers are doing ───────────────────────────────────
+// Growth and inflation say nothing about who gets the output. Labor share is
+// kept out of the growth label on purpose: it ROSE in five of the last six
+// recessions, because profits fall faster than pay, so inside the growth label
+// it would read a recession as good news. It gets its own readout instead.
+//
+// Five checks. Each counts for workers (+1), against them (-1) or neither (0):
+//   pay after inflation, 25th percentile   below 0 against, 1% or more for
+//   pay after inflation, median            below 0 against, 1% or more for
+//   labor share of national income         under 62.5% against, 65% or more for
+//   weeks on unemployment benefits         8 or more against, under 7 for
+//   jobs per 100 residents, 12-month change   down 0.1 against, up 0.1 for
+// The labor-share and weeks cutoffs split each series' own history into thirds.
+//
+// One override. When jobs per 100 residents falls 0.3 or more in a year the
+// label reads JOBS BEING LOST whatever the count says. The pay series covers
+// full-time workers only, so a layoff wave removes low-paid people from the
+// count and pay RISES on paper: without the override, spring 2020 scored as a
+// good time for workers. Weeks on benefits also reads low when a wave starts.
+//
+// Each check uses the same band-with-buffer rule as the economy label, with the
+// previous bands read from snapshot.json.
+let prevWork = {};
+try { prevWork = JSON.parse(readFileSync(new URL('./snapshot.json', import.meta.url), 'utf8')).workerBands ?? {}; } catch (_) {}
+const freshSeries = (id, maxAgeMonths) => { const s = g(id); return s && monthsBetween(s.asOf, NOW_YM) <= maxAgeMonths ? s : null; };
+const wPay25 = freshSeries('PAY25R', 10), wPay50 = freshSeries('PAY50R', 10), wShare = freshSeries('LABORSHARE', 10);
+const wWeeks = freshSeries('BENWEEKS', 3), wJobs = freshSeries('JOBSPER100', 4);
+const workBand = (key, v, cuts, buf) => (v == null || !isFinite(v)) ? null : band(v, cuts, buf, prevWork[key] ?? null);
+const workBands = {
+    pay25: workBand('pay25', wPay25?.latest, [0, 1], 0.25),
+    pay50: workBand('pay50', wPay50?.latest, [0, 1], 0.25),
+    share: workBand('share', wShare?.latest, [62.5, 65], 0.2),
+    weeks: workBand('weeks', wWeeks?.latest, [7, 8], 0.1),
+    jobs: workBand('jobs', wJobs?.d12, [-0.1, 0.1], 0.03),
+};
+// band 0 / 1 / 2 becomes -1 / 0 / +1. Weeks on benefits runs the other way.
+const workTone = (b, highIsGood = true) => b == null ? null : (b - 1) * (highIsGood ? 1 : -1);
+const workTones = {
+    pay25: workTone(workBands.pay25), pay50: workTone(workBands.pay50), share: workTone(workBands.share),
+    weeks: workTone(workBands.weeks, false), jobs: workTone(workBands.jobs),
+};
+const workKnown = Object.values(workTones).filter(t => t != null);
+const workNet = workKnown.reduce((a, b) => a + b, 0);
+const JOBS_LOST_CUT = -0.3;
+function workers() {
+    if (workKnown.length < 3) return ['AWAITING DATA', 'muted'];
+    if (wJobs?.d12 != null && wJobs.d12 <= JOBS_LOST_CUT) return ['JOBS BEING LOST', 'bad'];
+    if (workNet >= 2) return ['GAINING GROUND', 'good'];
+    if (workNet <= -4) return ['LOSING GROUND', 'bad'];
+    if (workNet <= -2) return ['SQUEEZED', 'warn'];
+    return ['MIXED', 'muted'];
+}
+const [workLabel, workLabelTone] = workers();
+
+const signed = (v, dec) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(dec);
+const quarterName = (m) => 'Q' + (Math.floor((+m.slice(5, 7) - 1) / 3) + 1) + ' ' + m.slice(0, 4);
+const rankWords = (s, unit) => s.p >= 50
+    ? 'higher than ' + s.p + '% of all ' + unit + ' since ' + s.since
+    : 'lower than ' + (100 - s.p) + '% of all ' + unit + ' since ' + s.since;
+const PAY_LIMITS = 'Source: BLS household survey, deflated by CPI, so the BLS sampling warning applies twice. It covers full-time workers only: when low-paid people lose their jobs they leave the count and this number rises.';
+const workItems = [
+    wPay25 && { tone: workTones.pay25, bls: true, text: 'bottom-quarter pay ' + signed(wPay25.latest, 1) + '%',
+        tip: 'Weekly pay at the 25th percentile of full-time workers (a quarter of them earn less), ' + quarterName(wPay25.asOf) + ' against the same quarter a year earlier, after inflation. Below 0 counts against workers: pay lost ground to prices. 1% or more counts for them. ' + PAY_LIMITS },
+    wPay50 && { tone: workTones.pay50, bls: true, text: 'median pay ' + signed(wPay50.latest, 1) + '%',
+        tip: 'Weekly pay of the median full-time worker (half earn less), ' + quarterName(wPay50.asOf) + ' against the same quarter a year earlier, after inflation. Below 0 counts against workers. 1% or more counts for them. ' + PAY_LIMITS },
+    wShare && { tone: workTones.share, text: 'labor share ' + wShare.latest.toFixed(1) + '%',
+        tip: 'Employee pay as a share of national income: ' + wShare.latest.toFixed(1) + '% in ' + quarterName(wShare.asOf) + ', ' + rankWords(wShare, 'quarters') + '. Under 62.5% counts against workers and 65% or more counts for them. Those cutoffs split its history into thirds. Source: Bureau of Economic Analysis. It rises in most recessions, because profits fall faster than pay, which is why it is not part of the economy label.' },
+    wWeeks && { tone: workTones.weeks, text: wWeeks.latest.toFixed(1) + ' weeks on benefits',
+        tip: 'People still drawing unemployment benefits divided by people filing a new claim, each averaged over 13 weeks: roughly how long a laid-off worker stays on benefits before finding work. ' + wWeeks.latest.toFixed(1) + ' weeks as of ' + wWeeks.asOf + ', ' + rankWords(wWeeks, 'months') + '. 8 weeks or more counts against workers, under 7 counts for them. Source: state unemployment offices through the Department of Labor. It is a count, not a survey. It leaves out people who never qualified and people whose benefits ran out, so the real wait is longer.' },
+    wJobs && { tone: workTones.jobs, text: wJobs.latest.toFixed(2) + ' jobs per 100 residents',
+        tip: 'Private-sector jobs that paid a wage (ADP payroll records) for every 100 US residents (Census): ' + wJobs.latest.toFixed(2) + ' as of ' + wJobs.asOf + (wJobs.d12 != null ? ', ' + signed(wJobs.d12, 2) + ' over 12 months' : '') + '. Up 0.1 or more over the year counts for workers, down 0.1 or more counts against. Down 0.3 or more turns the whole label to JOBS BEING LOST. Nobody is asked whether they are looking for work, so people who gave up count as without a job. It counts jobs, so a person with two counts twice, and it leaves out government workers and the self-employed.' },
+].filter(Boolean);
+const workCount = (t) => workKnown.filter(x => x === t).length;
+const workTip = workKnown.length < 3 ? 'Waiting for data: fewer than three of the five checks have a current number.' :
+    'Five checks, each scored for workers, against them, or neither: pay after inflation for the bottom quarter and for the median worker, labor share of national income, weeks spent on unemployment benefits, and private jobs per 100 residents. ' +
+    'Today: ' + workCount(1) + ' for, ' + workCount(-1) + ' against, ' + workCount(0) + ' neither. ' +
+    'Two more against than for reads SQUEEZED. Four more reads LOSING GROUND. Two more for than against reads GAINING GROUND. Anything between reads MIXED. ' +
+    'If jobs per 100 residents fell 0.3 or more over the year the label reads JOBS BEING LOST whatever the count says, because pay figures rise on paper when low-paid workers lose their jobs. ' +
+    'A check has to pass its cutoff by a small margin before it changes. Hover each number for its cutoffs and source.';
 
 const oil = g('DCOILWTICO'); const oilYoY = oil ? delta(oil.pts, 12) : null;
 const chips = [
@@ -929,6 +1104,14 @@ h1 { font-size:18px; letter-spacing:1px; margin:0; }
 .regime { border:1px solid; padding:2px 12px; border-radius:10px; font-weight:700; }
 .regime.good{color:var(--good);border-color:var(--good);} .regime.warn{color:var(--warn);border-color:var(--warn);}
 .regime.bad{color:var(--bad);border-color:var(--bad);} .regime.muted{color:var(--muted);border-color:var(--muted);}
+.readouts { display:grid; grid-template-columns:auto auto 1fr; gap:8px 12px; align-items:center; margin:-4px 0 12px; font-size:12px; }
+.ro-k { color:var(--muted); text-transform:uppercase; letter-spacing:1px; font-size:11px; white-space:nowrap; }
+.ro-c .regime { display:inline-block; white-space:nowrap; cursor:help; }
+.ro-d { color:var(--muted); line-height:1.7; }
+.ro-i { color:var(--ink); cursor:help; border-bottom:1px dotted var(--muted); white-space:nowrap; }
+.ro-i.good { color:var(--good); } .ro-i.bad { color:var(--bad); }
+.ro-d a { color:var(--muted); text-decoration:none; } .ro-d a.ro-i { color:var(--ink); }
+@media (max-width:760px) { .readouts { grid-template-columns:auto 1fr; } .ro-d { grid-column:1 / -1; } }
 h2 { font-size:12px; letter-spacing:2px; color:var(--accent); text-transform:uppercase; border-bottom:1px solid var(--line); padding-bottom:4px; margin:22px 0 8px; }
 .cells { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:1px; background:var(--line); border-radius:6px; overflow:hidden; }
 .cell { background:var(--panel); padding:7px 10px; cursor:help; }
@@ -962,16 +1145,20 @@ details summary { cursor:pointer; color:var(--muted); margin:14px 0 6px; }
 </style></head><body><div class="wrap">
 <div class="hdr">
   <h1>ECONOMICS MONITOR <span style="color:var(--muted)">— real world · <a href="screener.html" style="color:var(--accent)">value screener →</a></span></h1>
-  <span style="display:flex;gap:10px;align-items:center;">
-    <span id="built" style="font-size:11px;color:var(--muted);" title="When this page was last rebuilt. Green = fresh (hourly task healthy). Red = the task may have stopped — run run.ps1 or: schtasks /run /tn MacroMonitor"></span>
-    <span style="font-size:11px;color:var(--muted);cursor:help;border-bottom:1px dotted var(--muted);" title="${escA(regimeTip)}">${esc(regimeInputs)}</span>
-    <span class="regime ${regimeTone}" title="${escA(regimeTip)}">${esc(regimeLabel)}</span>
-  </span>
+  <span id="built" style="font-size:11px;color:var(--muted);" title="When this page was last rebuilt. Green = fresh (hourly task healthy). Red = the task may have stopped — run run.ps1 or: schtasks /run /tn MacroMonitor"></span>
+</div>
+<div class="readouts">
+  <span class="ro-k">The economy</span>
+  <span class="ro-c"><span class="regime ${regimeTone}" title="${escA(regimeTip)}">${esc(regimeLabel)}</span></span>
+  <span class="ro-d">${regimeInputs ? `<span class="ro-i" title="${escA(regimeTip)}">${esc(regimeInputs)}</span>` : ''}${active.length ? ` &nbsp;|&nbsp; <a href="#desk-note" title="The strongest patterns in the Auto Desk Note below, with how many of each pattern's signs are present. Click to jump there.">desk note:</a> ${active.slice(0, 3).map(t => `<a href="#desk-note" class="ro-i" title="${escA(t.met.length + ' of ' + t.conds.length + ' signs present:\n' + t.met.map(c => '- ' + c[0]).join('\n'))}">${esc(t.name.toLowerCase())} ${t.met.length}/${t.conds.length}</a>`).join(' · ')}` : ''}</span>
+  <a class="ro-k" href="#for-workers" style="text-decoration:none;" title="Jump to the five series behind this label.">For workers</a>
+  <span class="ro-c"><span class="regime ${workLabelTone}" title="${escA(workTip)}">${esc(workLabel)}</span></span>
+  <span class="ro-d">${workItems.map(i => `<span class="ro-i ${i.tone > 0 ? 'good' : i.tone < 0 ? 'bad' : ''}" title="${escA(i.tip)}">${esc(i.text)}${i.bls ? ' <span style="color:var(--warn);">⚑</span>' : ''}</span>`).join(' · ')}</span>
 </div>
 <div class="chips">
   ${chips.map(([label, on, tip]) => `<span class="chip ${on ? 'on' : ''}" title="${esc(tip)}">${on ? '● ' : '○ '}${esc(label)}</span>`).join('')}
 </div>
-<div style="color:var(--muted);font-size:11px;margin:-4px 0 10px;">
+<div style="color:var(--muted);font-size:11px;margin:8px 0 10px;">
   The small grey number beside each reading is its percentile against its own full history: 50th is typical, 90th means higher than 90% of all months on record, 10th means lower than 90% of them.
   A ◆ and a border mark the top or bottom 10%. Colour shows whether high is good or bad for that particular series.
 </div>
@@ -1006,7 +1193,7 @@ ${ex.length === 0 ? '<div style="padding:8px 12px;color:var(--muted);">Nothing a
     </div>`).join('')}
 </div>`;
 })()}
-<h2>Auto Desk Note <span style="color:var(--muted);text-transform:none;letter-spacing:0;">— what everything on this page adds up to, worked out by fixed rules. It only sees the numbers above: no news, no headlines, nothing that happened today. Educational, not advice.</span></h2>
+<h2 id="desk-note">Auto Desk Note <span style="color:var(--muted);text-transform:none;letter-spacing:0;">— what everything on this page adds up to, worked out by fixed rules. It only sees the numbers above: no news, no headlines, nothing that happened today. Educational, not advice.</span></h2>
 <div style="background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 0;">
 ${active.length === 0 ? '<div style="padding:8px 12px;color:var(--muted);">No strong macro theme detected — a mid-regime board.</div>' : ''}
 ${active.map(t => {
@@ -1034,6 +1221,8 @@ ${deskPlays.map(([title, body], i) => `<div style="padding:6px 12px;${i < deskPl
 </div>`).join('')}
 </div>
 <h2>US Economy</h2><div class="cells">${cells('us')}</div>
+${payload.series.some(s => s.group === 'work') ? `<h2 id="for-workers">For Workers <span style="color:var(--muted);text-transform:none;letter-spacing:0;">— the five numbers behind the second label at the top: pay against prices, labor's share of income, and how hard it is to get hired. The two pay figures are BLS survey data. The other three are counts from other agencies.</span></h2>
+<div class="cells">${cells('work')}</div>` : ''}
 ${payload.series.some(s => s.group === 'ineq') ? `<h2>Wealth &amp; Inequality — United States <span style="color:var(--muted);text-transform:none;letter-spacing:0;">— the slow structural dials: who holds the wealth shapes how every fast indicator behaves. All US data (Federal Reserve / BEA); international comparison below.</span></h2>
 <div class="cells">${cells('ineq')}</div>` : ''}
 ${payload.series.some(s => s.group === 'ineqw') ? `<h2>Wealth &amp; Inequality — International <span style="color:var(--muted);text-transform:none;letter-spacing:0;">— the same dials from other countries' central-bank equivalents of the Fed data above: the ECB's Distributional Wealth Accounts (quarterly since 2011) and Statistics Canada's household economic accounts (quarterly since 2010, annual before 2020). The ECB publishes nothing finer than the top 5% and Canada publishes QUINTILES — top 20%, not top 10% — so compare each country with its own past, not number-for-number across countries. The UK, Japan and Australia publish no official machine-readable equivalent, so their series are annual World Inequality Database estimates via Our World in Data — marked (WID), and the UK line reaches back to 1820.</span></h2>
@@ -1457,6 +1646,7 @@ const ymNum = (m) => (+m.slice(0, 4)) * 12 + (+m.slice(5, 7));
 const CHART_SECTIONS = [
     ['analogx', 'Historical Similarity'],
     ['us', 'US Economy'],
+    ['work', 'For Workers'],
     ['ineq', 'Wealth & Inequality — US'],
     ['ineqw', 'Wealth & Inequality — International'],
     ['debt', 'Sovereign Debt'],
@@ -1576,6 +1766,9 @@ writeFileSync(new URL('./snapshot.json', import.meta.url), JSON.stringify({
     regime: regimeLabel,
     regimeBands: { growth: growthBand, infl: inflBand },
     regimeInputs: { growth, infl, core: coreInfl, headline: headInfl },
+    workers: workLabel,
+    workerBands: workBands,
+    workerInputs: { pay25: wPay25?.latest ?? null, pay50: wPay50?.latest ?? null, laborShare: wShare?.latest ?? null, weeksOnBenefits: wWeeks?.latest ?? null, jobsPer100: wJobs?.latest ?? null, jobsPer100Chg12m: wJobs?.d12 ?? null },
     chips: chips.map(([label, on]) => ({ label, on: !!on })),
     values: Object.fromEntries(payload.series.map(s => [s.id, { label: s.label, v: +s.latest.toFixed(s.dec), unit: s.unit }])),
 }, null, 2));
