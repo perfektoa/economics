@@ -81,6 +81,10 @@ let BUYBACKS = {};
 try { BUYBACKS = JSON.parse(readFileSync(new URL('./buybacks.json', import.meta.url), 'utf8')).bySym || {}; } catch (_) {}
 const normSym = (s) => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
 
+// Client code for the one-company view. Kept in its own file so it is plain
+// JavaScript instead of text inside the page template below.
+const CARD_JS = readFileSync(new URL('./screener-card.js', import.meta.url), 'utf8');
+
 const FTS_DIR = new URL('./data-screener/fts/', import.meta.url);
 function ftsFor(sym) {
     const f = new URL(`./${sym.replace(/[^A-Za-z0-9.-]/g, '_')}.json`, FTS_DIR);
@@ -126,6 +130,10 @@ for (const f of readdirSync(DIR)) {
         if (r.ps != null && (r.ps > 200 || r.ps < 0)) r.ps = null;
         if (r.evEbitda != null && (r.evEbitda > 500 || r.evEbitda < 0)) r.evEbitda = null;
         if (r.divYield > 25) r.divYield = 0;      // Yahoo occasionally returns fraction/percent mixups
+        // Yahoo reports a net margin of exactly 0 when it could not compute one:
+        // no revenue, or a loss many times larger than revenue. 679 rows had it.
+        // Counted as real zeros they pulled the Healthcare sector median to 0.0%.
+        if (r.margin === 0) r.margin = null;
         // Foreign issuers report earnings in their home currency while the price
         // is quoted in dollars, so any ratio dividing a dollar price by a
         // local-currency figure comes out several times too low. Verified on PAGS:
@@ -384,6 +392,10 @@ rows.forEach(r => { const n = NEWS[r.sym]; if (n) { r.news = n.score; r.newsTip 
 
 const slim = rows.map(r => ({
     sym: r.sym, name: r.name, sector: r.sector, industry: r.industry, bucket: r.bucket,
+    opM: r.opM ?? null, grossM: (r.grossM === 0 || r.grossM === 100) ? null : (r.grossM ?? null),
+    roa: r.roa ?? null, revG: r.revG ?? null, ps: r.ps ?? null,
+    fcfY: (r.fcf != null && r.marketCap > 0) ? +(r.fcf / r.marketCap * 100).toFixed(1) : null,
+    negEq: r.bvps != null && r.bvps < 0,
     price: r.price, marketCap: r.marketCap, pe: r.pe, fwdPe: r.fwdPe, pb: r.pb,
     margin: r.margin ?? null, secMargin: r.secMargin ?? null,
     divYield: r.divYield, roe: r.roe, de: r.de, evEbitda: r.evEbitda, peg: r.peg,
@@ -419,6 +431,22 @@ th { color:var(--muted); text-transform:uppercase; font-size:10px; letter-spacin
 th:hover { color:var(--accent); }
 td:nth-child(-n+4),th:nth-child(-n+4) { text-align:left; }
 .sc { font-weight:700; cursor:help; }
+.cardbox { border:1px solid var(--accent); border-radius:6px; background:var(--panel); padding:10px 12px; margin:10px 0; }
+.cardtop { display:flex; justify-content:space-between; align-items:baseline; gap:10px; }
+.cardsym { color:var(--accent); font-size:16px; }
+#cardclose { background:none; border:1px solid var(--line); color:var(--muted); border-radius:4px; padding:1px 10px; font:inherit; font-size:12px; cursor:pointer; }
+.cardwarn { border-left:2px solid #bd8a1e; background:rgba(189,138,30,0.08); padding:6px 9px; margin:6px 0; font-size:12px; color:var(--ink); }
+.cardwarn b { color:#bd8a1e; } .cardwarn div { margin-top:3px; }
+.cardtable { width:100%; font-size:12px; border-collapse:collapse; }
+.cardtable td, .cardtable th { padding:2px 8px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+.cardtable .l { text-align:left; } .cardtable td.l:last-child { white-space:normal; }
+.cardtable td.cardhead { text-align:left; color:var(--accent); font-weight:700; padding-top:9px; border-bottom:1px solid var(--accent); text-transform:uppercase; letter-spacing:.06em; font-size:11px; }
+.cardbar { display:inline-block; position:relative; width:110px; height:6px; background:var(--line); border-radius:3px; vertical-align:middle; margin-right:6px; }
+.cardmark { position:absolute; top:-3px; width:4px; height:12px; margin-left:-2px; border-radius:2px; background:var(--muted); }
+.cardmark.good { background:var(--good); } .cardmark.bad { background:var(--bad); }
+.cardbox .good { color:var(--good); } .cardbox .bad { color:var(--bad); } .cardbox .mut { color:var(--muted); }
+.cardflags { margin-top:6px; font-size:12px; } .cardflags b { color:var(--bad); }
+.cardtestrow { display:flex; gap:22px; flex-wrap:wrap; margin-top:8px; font-size:11px; } .cardtests b { color:var(--ink); display:block; margin-bottom:2px; }
 .v { color:#4489c8; } .qq { color:#4aa869; } .mm { color:#bd8a1e; }
 .total { color:var(--accent); font-size:14px; }
 .num { font-variant-numeric:tabular-nums; }
@@ -436,7 +464,7 @@ ${readingList.length ? `<div style="background:var(--panel);border:1px solid var
 <div style="color:var(--accent);font-weight:700;margin-bottom:5px;">START HERE — one name per distinct bet, highest scoring, cleanest first</div>
 <table style="font-size:12px;"><tbody>
 ${readingList.map(({ theme, pick, alts }) => `<tr>
-  <td style="text-align:left;color:var(--accent);font-weight:700;width:60px;">${pick.sym}</td>
+  <td data-sym="${pick.sym}" title="Click for the one-page view" style="text-align:left;color:var(--accent);font-weight:700;width:60px;cursor:pointer;">${pick.sym}</td>
   <td style="text-align:left;color:var(--muted);width:170px;">${theme}${alts ? ` <span style="color:var(--line);">+${alts} alike</span>` : ''}</td>
   <td style="text-align:left;width:90px;">${pick.style ? `<span class="styletag" style="color:${pick.style === 'DEEP VALUE' ? '#4489c8' : pick.style === 'COMPOUNDER' ? '#4aa869' : '#bd8a1e'}">${pick.style}</span>` : ''}</td>
   <td style="text-align:left;width:80px;color:var(--muted);">T${pick.total} · P/E ${pick.pe == null ? '—' : pick.pe.toFixed(1)}</td>
@@ -445,8 +473,9 @@ ${readingList.map(({ theme, pick, alts }) => `<tr>
 </tbody></table>
 <div style="font-size:11px;color:var(--muted);margin-top:5px;">The screener can only read numbers. It cannot see a pending takeover, an expiring licence, or a lawsuit — three of the traps found this week were invisible to every column here. Findings from actual reading go in <span style="color:var(--accent);">notes.json</span>, which overrides these columns and removes ruled-out names from this list${Object.keys(NOTES).length ? ` (${Object.keys(NOTES).length} recorded so far)` : ''}. Treat this as a reading list, not a verdict.</div>
 </div>` : ''}
+<div id="card"></div>
 <div class="controls">
-  <input id="q" placeholder="search ticker/name" style="width:170px">
+  <input id="q" placeholder="search, or ticker + Enter" title="Type to filter the table. Type an exact ticker and press Enter for the one-page view. Clicking a ticker in the table does the same." style="width:190px">
   <select id="sector"><option value="">All sectors</option>${sectors.map(s => `<option>${s}</option>`).join('')}</select>
   <select id="bucket"><option value="">All caps</option><option>Mega</option><option>Large</option><option>Mid</option><option>Small</option><option>Micro</option></select>
   <select id="style"><option value="">All styles</option><option>DEEP VALUE</option><option>COMPOUNDER</option><option>GARP</option></select>
@@ -510,7 +539,7 @@ function render() {
   });
   document.getElementById('count').textContent = rows.length.toLocaleString() + ' companies';
   document.getElementById('tb').innerHTML = rows.slice(0, 800).map(r => '<tr' + (r.covOk ? '' : ' class="thin" title="Fewer than 9 of 16 tests had data — the score is not comparable with full-coverage rows"') + '>' +
-    '<td style="color:var(--accent);font-weight:700">' + esc(r.sym) +
+    '<td data-sym="' + esc(r.sym) + '" title="Click for the one-page view" style="color:var(--accent);font-weight:700;cursor:pointer">' + esc(r.sym) +
     (r.cluster ? '<span class="clusterchip" title="One of ' + r.cluster.n + ' ' + esc(r.cluster.ind) + ' names near the top — these move together; treat the group as ONE bet. Highest-scored of the group: ' + esc(r.cluster.best) + '">×' + r.cluster.n + '</span>' : '') + '</td>' +
     '<td title="' + esc(r.industry || '') + '">' + esc((r.name||'').slice(0,32)) + '</td><td style="color:var(--muted)">' + esc(r.sector||'') + '</td>' +
     '<td style="color:var(--muted)">' + esc(r.bucket) + '</td>' +
@@ -559,6 +588,7 @@ document.querySelectorAll('th[data-k]').forEach(th => th.addEventListener('click
 }));
 ['q','sector','bucket','style','minTotal'].forEach(id => document.getElementById(id).addEventListener('input', render));
 render();
+${CARD_JS}
 </script></body></html>`;
 
 writeFileSync(new URL('./screener.html', import.meta.url), html);

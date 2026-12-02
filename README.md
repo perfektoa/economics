@@ -38,7 +38,7 @@ Everything on this page updates itself hourly. Every cell is coloured by its per
 
 ![Stock indices and margin debt](docs/screenshots/charts-indices.png)
 
-**And screens 4,500 US stocks** on sixteen value, quality and momentum tests, with the metrics in-row — net margin coloured against the *sector median*, debt/equity, forward P/E, insider buying, and total payout (dividend yield plus net buybacks, measured by the change in share count from SEC filings) — plus warnings the raw ratios can't give you: commodity peaks, forecast earnings cliffs, and profits not backed by cash. Everything flagged on a row compresses into one hover chip.
+**And screens 4,500 US stocks** on sixteen value, quality and momentum tests, with the metrics in-row — net margin coloured against the *sector median*, debt/equity, forward P/E, insider buying, and total payout (dividend yield plus net buybacks, measured by the change in share count from SEC filings) — plus warnings the raw ratios can't give you: commodity peaks, forecast earnings cliffs, and profits not backed by cash. Everything flagged on a row compresses into one hover chip. Click any ticker for a one-page view that ranks each number against the company's industry peers and lists the reasons the comparison can mislead for that kind of company.
 
 ![Screener](docs/screenshots/screener.png)
 
