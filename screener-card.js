@@ -163,7 +163,7 @@ function showCard(sym) {
     }
 
     var warn = cardWarnings(r, indPeers, usingSector);
-    var tests = [['Value', r.vTip, r.v], ['Quality', r.qTip, r.q], ['Momentum', r.mTip, r.m]].map(function (t) {
+    var tests = [['Value', r.vTip, r.v], ['Quality', r.qTip, r.q], ['Momentum', r.mTip, r.m], ['Against its industry', r.relTip, r.rel + ' of ' + r.relCov]].map(function (t) {
         var lines = String(t[1] || '').split(String.fromCharCode(10)).filter(Boolean).map(function (ln) {
             var cls = /^PASS/.test(ln) ? 'good' : /^fail/.test(ln) ? 'bad' : 'mut';
             return '<div class="' + cls + '">' + esc(ln) + '</div>';
@@ -174,7 +174,7 @@ function showCard(sym) {
 
     host.innerHTML = '<div class="cardbox">' +
         '<div class="cardtop"><span><b class="cardsym">' + esc(r.sym) + '</b> ' + esc(r.name || '') +
-        ' <span class="mut">· ' + esc(r.industry || 'no industry label') + ' · ' + esc(r.sector || '') + ' · ' + cap(r.marketCap) + ' · score ' + r.total + ' of 16</span></span>' +
+        ' <span class="mut">· ' + esc(r.industry || 'no industry label') + ' · ' + esc(r.sector || '') + ' · ' + cap(r.marketCap) + ' · score ' + r.total + ' of 16 · against its industry ' + r.rel + ' of ' + r.relCov + '</span></span>' +
         '<button id="cardclose">close</button></div>' +
         '<div class="mut" style="margin:4px 0 6px;">Each number is ranked against <b style="color:var(--ink)">' + group.length + ' companies in ' + esc(groupName) + '</b>. The bar shows where this company sits among them, lowest on the left.</div>' +
         (warn.length ? '<div class="cardwarn"><b>Read these before trusting the ranks</b>' + warn.map(function (x) { return '<div>• ' + esc(x) + '</div>'; }).join('') + '</div>' : '') +

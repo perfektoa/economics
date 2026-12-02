@@ -9,7 +9,8 @@
 //   it doesn't score, and thin-coverage rows are greyed and sorted below.
 //   MF# = Greenblatt-style rank (earnings yield + ROA).
 // Educational display, not investment advice.
-import { readFileSync, writeFileSync, readdirSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from 'fs';
+import { gzipSync } from 'zlib';
 
 // ── commodity cycle context (real, inflation-adjusted percentiles) ──────────
 // A low P/E on an energy/materials company means something very different at
@@ -353,6 +354,86 @@ rows.forEach(r => { r.risk = riskOf(r); });
     for (const r of rows) r.secMargin = med[r.sector] ?? null;
 }
 
+// ── industry-relative score ────────────────────────────────────────────────
+// The absolute tests pass at very different rates by sector. P/B under 1.5
+// passes for 62% of financial companies and 22% of technology companies, and
+// Energy is 5% of the universe but 20% of the top 200 by Total. Part of Total
+// measures which industry a company is in.
+//
+// Rel asks about the same 16 things a different way: does the company rank in
+// the better third of its own industry? Both scores stay on the page, because
+// each sees something the other cannot. An entire industry can be expensive,
+// and only the absolute score notices. A good company in a low-margin
+// industry never passes the absolute margin tests, and only Rel notices.
+//
+// Peers are the company's industry when at least 8 of them report the number,
+// and its sector otherwise. Research basis: Asness, Porter and Stevens (2000)
+// found value and momentum predict returns better measured against industry
+// peers than as raw numbers.
+{
+    const fin = (r) => /financial services/i.test(r.sector || '') || /REIT/i.test(r.industry || '');
+    // [label, value, +1 if higher is better or -1 if lower is, skip for financials, rank needed to pass]
+    const REL = [
+        ['Earnings yield', r => r.pe > 0 ? 100 / r.pe : null, 1, false, 66.7],
+        ['Price to book', r => r.pb > 0 ? r.pb : null, -1, false, 66.7],
+        ['Payout', r => r.payout, 1, false, 66.7],
+        ['Debt to equity', r => (r.de != null && r.de >= 0) ? r.de : null, -1, true, 66.7],
+        ['Return on equity', r => r.roe, 1, false, 66.7],
+        ['Free cash flow yield', r => (r.fcf != null && r.marketCap > 0) ? r.fcf / r.marketCap * 100 : null, 1, false, 66.7],
+        ['Share count change', r => r.shCagr, -1, false, 66.7],
+        ['Return on assets', r => r.roa, 1, false, 66.7],
+        ['Gross margin', r => (r.grossM == null || r.grossM === 0 || r.grossM === 100) ? null : r.grossM, 1, true, 66.7],
+        ['Operating margin', r => r.opM, 1, false, 66.7],
+        ['Current ratio', r => r.currentRatio, 1, true, 66.7],
+        ['Earnings growth', r => r.earnG, 1, false, 66.7],
+        ['Revenue growth', r => r.revG, 1, false, 66.7],
+        ['52-week return (top half)', r => r.w52, 1, false, 50],
+        ['52-week return (top third)', r => r.w52, 1, false, 66.7],
+        ['Closeness to 52-week high', r => (r.price > 0 && r.high52 > 0) ? r.price / r.high52 * 100 : null, 1, false, 66.7],
+    ];
+    const MIN_PEERS = 8;
+    const cache = new Map();
+    const peerVals = (kind, name, i) => {
+        const key = kind + '|' + name + '|' + i;
+        if (!cache.has(key)) {
+            const out = [];
+            for (const p of rows) {
+                if (p[kind] !== name) continue;
+                if (REL[i][3] && fin(p)) continue;
+                const v = REL[i][1](p);
+                if (v != null && isFinite(v)) out.push(v);
+            }
+            out.sort((a, b) => a - b);
+            cache.set(key, out);
+        }
+        return cache.get(key);
+    };
+    // Share of peers with a lower value. Ties count as half.
+    const pctOf = (sorted, v) => {
+        let below = 0, same = 0;
+        for (const x of sorted) { if (x < v) below++; else if (x === v) same++; else break; }
+        return (below + same / 2) / sorted.length * 100;
+    };
+    for (const r of rows) {
+        let pass = 0, cov = 0;
+        const tip = [];
+        REL.forEach(([label, get, dir, notFin, mark], i) => {
+            if (notFin && fin(r)) { tip.push('n/a   ' + label + ': not asked of financial companies'); return; }
+            const v = get(r);
+            if (v == null || !isFinite(v)) { tip.push('n/a   ' + label + ': no data'); return; }
+            let peers = r.industry ? peerVals('industry', r.industry, i) : [], where = 'industry';
+            if (peers.length < MIN_PEERS) { peers = r.sector ? peerVals('sector', r.sector, i) : []; where = 'sector'; }
+            if (peers.length < MIN_PEERS) { tip.push('n/a   ' + label + ': too few peers'); return; }
+            const raw = pctOf(peers, v);
+            const good = dir > 0 ? raw : 100 - raw;
+            const ok = good >= mark;
+            cov++; if (ok) pass++;
+            tip.push((ok ? 'PASS  ' : 'fail  ') + label + ': better than ' + Math.round(good) + '% of ' + peers.length + ' in its ' + where);
+        });
+        r.rel = pass; r.relCov = cov; r.relOk = cov >= 9; r.relTip = tip.join('\n');
+    }
+}
+
 // ── tonight's reading list ──────────────────────────────────────────────────
 // The point of a screener is to turn 4,300 companies into a handful worth
 // reading about. One name per distinct bet, best-scoring, clean risk first —
@@ -401,6 +482,7 @@ const slim = rows.map(r => ({
     divYield: r.divYield, roe: r.roe, de: r.de, evEbitda: r.evEbitda, peg: r.peg,
     w52: r.w52, shortPct: r.shortPct, beta: r.beta,
     v: r.v, q: r.q, m: r.m, total: r.total, cov: r.cov, covOk: r.covOk, mf: r.mf ?? null,
+    rel: r.rel, relCov: r.relCov, relOk: r.relOk, relTip: r.relTip,
     fxSuspect: r.fxSuspect ?? false, paysDiv: r.paysDiv ?? false, risk: r.risk,
     style: r.style,
     shCagr: r.shCagr, accrual: r.accrual,
@@ -489,7 +571,8 @@ ${readingList.map(({ theme, pick, alts }) => `<tr>
   <th data-k="v" title="Value 0-7: earnings yield, P/B, payout (dividend + net buybacks), D/E, ROE, FCF, not diluting">V</th>
   <th data-k="q" title="Quality 0-6: ROA, gross margin, op margin, current ratio, earnings growth, revenue growth. Gross margin / current ratio / D/E not asked of financials.">Q</th>
   <th data-k="m" title="Momentum 0-3: 52w return >0, >10%, near 52w high">M</th>
-  <th data-k="total" title="Passes across all tests (max 16)">Total</th>
+  <th data-k="total" title="Passes across all tests (max 16). These are fixed cutoffs, the same for every company.">Total</th>
+  <th data-k="rel" title="The same 16 measures, asked a different way: does the company rank in the better third of its own industry? Total favours industries that pass fixed cutoffs easily (banks, energy). Rel does not. Hover a cell for each rank. Grey = fewer than 9 measures could be ranked.">Rel</th>
   <th data-k="marketCap">Mkt Cap</th><th data-k="pe">P/E</th><th data-k="fwdPe" title="Price divided by FORECAST earnings for next year">fP/E</th>
   <th data-k="evEbitda">EV/EBITDA</th><th data-k="pb">P/B</th><th data-k="divYield">Div</th>
   <th data-k="payout" title="Dividend yield plus net buybacks, where net buybacks is the yearly fall in share count. Green at 2% or more. Red when the share count grows faster than the dividend pays. Muted = dividend only, no share history. Hover for the parts.">Payout</th>
@@ -514,6 +597,7 @@ Scores: <b>V</b>alue 0-7 (earnings yield ≥6%, P/B&lt;1.5, returns cash (divide
 "No data" no longer counts as a failed test: Cov shows how many tests were answerable, and thin-data rows (Cov &lt; 9) are greyed and sorted below full-coverage rows.
 Share-count change (ΔSh/yr, and the buyback half of Payout) comes from SEC filings over two fiscal years for most US companies, with Yahoo statements as the fallback for foreign filers. The ACCR flag comes from annual statements, fetched for top candidates only.
 Factor research finds combined value+quality+momentum portfolios historically beat single-factor picks — that's what Total approximates.
+<b>Rel</b> counts how many of the same 16 measures put the company in the better third of its own industry (its sector when the industry has fewer than 8 companies). Total uses fixed cutoffs, so it favours industries that clear them easily. Rel does not, but it cannot tell you when a whole industry is expensive. Read both.
 A high score is a research candidate, not a recommendation: always ask WHY it's cheap. Educational tool; not investment advice.
 </footer>
 </div>
@@ -533,6 +617,7 @@ function render() {
     (!q || r.sym.toLowerCase().includes(q) || (r.name||'').toLowerCase().includes(q)));
   rows.sort((a,b) => {
     if (sortK === 'total') return sortDir * ((a.covOk - b.covOk) || (a.total - b.total) || ((a.marketCap??0) - (b.marketCap??0)));
+    if (sortK === 'rel') return sortDir * ((a.relOk - b.relOk) || (a.rel - b.rel) || (a.total - b.total) || ((a.marketCap??0) - (b.marketCap??0)));
     const av = a[sortK], bv = b[sortK];
     if (typeof av === 'string' || typeof bv === 'string') return sortDir * String(av??'').localeCompare(String(bv??''));
     return sortDir * (((av==null)-(bv==null)) || (av??0) - (bv??0));
@@ -549,6 +634,7 @@ function render() {
     '<td class="sc qq" title="' + esc(r.qTip) + '">' + r.q + '</td>' +
     '<td class="sc mm" title="' + esc(r.mTip) + '">' + r.m + '</td>' +
     '<td class="sc total">' + r.total + '</td>' +
+    '<td class="sc" style="font-size:14px;color:' + (r.relOk ? 'var(--ink)' : 'var(--muted)') + '" title="' + esc(r.relTip) + '">' + r.rel + '</td>' +
     '<td class="num">' + cap(r.marketCap) + '</td>' +
     '<td class="num">' + fmt(r.pe) + '</td><td class="num">' + fmt(r.fwdPe) + '</td>' +
     '<td class="num">' + fmt(r.evEbitda) + '</td><td class="num">' + fmt(r.pb,2) + '</td>' +
@@ -592,6 +678,50 @@ ${CARD_JS}
 </script></body></html>`;
 
 writeFileSync(new URL('./screener.html', import.meta.url), html);
+
+// ── monthly snapshot ───────────────────────────────────────────────────────
+// One file per month holding every company's inputs, test results and price,
+// so the scores can be checked later against what the stocks went on to do.
+// The page holds only today's numbers, and testing today's fundamentals
+// against past returns runs the experiment backwards.
+//
+// The first build of a month writes the file. Later builds leave it alone: a
+// snapshot records what was known on that date. Companies that delist stay in
+// the old files, which keeps the later test from counting survivors only.
+// Nothing from notes.json goes in, so the files are safe to publish.
+{
+    const dir = new URL('./snapshots/', import.meta.url);
+    mkdirSync(dir, { recursive: true });
+    const ym = new Date().toISOString().slice(0, 7);
+    const file = new URL('./screener-' + ym + '.json.gz', dir);
+    if (!existsSync(file) && rows.length > 1000) {
+        const codes = (tip) => String(tip || '').split('\n').filter(Boolean).map(l => l.startsWith('PASS') ? 1 : l.startsWith('fail') ? 0 : null);
+        const labels = (tip) => String(tip || '').split('\n').filter(Boolean).map(l => l.slice(6).split(':')[0]);
+        const num = (v) => (v == null || !isFinite(v)) ? null : +(+v).toFixed(3);
+        const first = rows[0];
+        const snap = {
+            takenAt: new Date().toISOString(),
+            note: 'Scores and inputs as they stood on takenAt. Test arrays hold 1 = pass, 0 = fail, null = not answerable, in the order given in tests.',
+            tests: { v: labels(first.vTip), q: labels(first.qTip), m: labels(first.mTip), rel: labels(first.relTip) },
+            rows: rows.map(r => ({
+                sym: r.sym, name: r.name, sector: r.sector, industry: r.industry, bucket: r.bucket,
+                price: num(r.price), marketCap: r.marketCap ?? null,
+                pe: num(r.pe), fwdPe: num(r.fwdPe), pb: num(r.pb), ps: num(r.ps), evEbitda: num(r.evEbitda),
+                divYield: num(r.divYield), payout: num(r.payout), shCagr: num(r.shCagr),
+                de: num(r.de), roe: num(r.roe), roa: num(r.roa), margin: num(r.margin), grossM: num(r.grossM), opM: num(r.opM),
+                currentRatio: num(r.currentRatio), revG: num(r.revG), earnG: num(r.earnG), fcf: r.fcf ?? null,
+                w52: num(r.w52), high52: num(r.high52), shortPct: num(r.shortPct), beta: num(r.beta), insNetPct: num(r.insNetPct),
+                v: r.v, q: r.q, m: r.m, total: r.total, cov: r.cov, rel: r.rel, relCov: r.relCov,
+                style: r.style ?? null, fx: !!r.fxSuspect, accrual: r.accrual ?? null,
+                cyc: r.cyc?.flag ?? null, cyc2: r.cyc2?.flag ?? null,
+                t: { v: codes(r.vTip), q: codes(r.qTip), m: codes(r.mTip), rel: codes(r.relTip) },
+            })),
+        };
+        const gz = gzipSync(JSON.stringify(snap));
+        writeFileSync(file, gz);
+        console.log('snapshot written: snapshots/screener-' + ym + '.json.gz, ' + rows.length + ' companies, ' + Math.round(gz.length / 1024) + ' KB');
+    }
+}
 // Top candidates for the news scorer (fetch-news.mjs reads this — keep format)
 writeFileSync(new URL('./top-list.json', import.meta.url),
     JSON.stringify(rows.filter(r => r.covOk && r.total >= 9).slice(0, 150).map(r => r.sym)));
