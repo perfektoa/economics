@@ -11,6 +11,7 @@ if (-not $got) { Write-Host "Another screener update is already running - skippi
 $here = $PSScriptRoot
 Set-Location $here
 if ($Force) { node fetch-screener.mjs --force } else { node fetch-screener.mjs }
+node fetch-buybacks.mjs
 node build-screener.mjs
 node fetch-fts.mjs
 node fetch-news.mjs

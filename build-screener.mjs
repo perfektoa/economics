@@ -74,6 +74,13 @@ const cliffFor = (r) => {
 };
 
 // ── statement history (top candidates only, from fetch-fts.mjs) ─────────────
+// ── share counts from SEC filings (fetch-buybacks.mjs) ─────────────────────
+// Covers most US filers in a few requests. Keyed by ticker with punctuation
+// removed, because the SEC writes BRK-B where the screener writes BRK.B.
+let BUYBACKS = {};
+try { BUYBACKS = JSON.parse(readFileSync(new URL('./buybacks.json', import.meta.url), 'utf8')).bySym || {}; } catch (_) {}
+const normSym = (s) => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
+
 const FTS_DIR = new URL('./data-screener/fts/', import.meta.url);
 function ftsFor(sym) {
     const f = new URL(`./${sym.replace(/[^A-Za-z0-9.-]/g, '_')}.json`, FTS_DIR);
@@ -140,18 +147,58 @@ for (const f of readdirSync(DIR)) {
         // Statement history (top candidates only): dilution + earnings quality
         const fts = ftsFor(r.sym);
         r.shCagr = null; r.accrual = null;
+        let yh2 = null;
         const isFin = /financial services/i.test(r.sector || '') || /REIT/i.test(r.industry || '');
         if (fts?.years?.length) {
             const sh = fts.years.filter(y => y.shares > 0);
             if (sh.length >= 2) {
                 const span = (Date.parse(sh[sh.length - 1].date) - Date.parse(sh[0].date)) / (365.25 * 86400e3);
                 if (span >= 1.5) r.shCagr = +((Math.pow(sh[sh.length - 1].shares / sh[0].shares, 1 / span) - 1) * 100).toFixed(1);
+                // The same measure over the last two years only, to compare with the SEC figure.
+                if (sh.length >= 3) {
+                    const a = sh[sh.length - 3], b = sh[sh.length - 1];
+                    const sp2 = (Date.parse(b.date) - Date.parse(a.date)) / (365.25 * 86400e3);
+                    if (sp2 >= 1.5 && sp2 <= 2.6) yh2 = (Math.pow(b.shares / a.shares, 1 / sp2) - 1) * 100;
+                }
             }
             if (!isFin) {
                 const last = [...fts.years].reverse().find(y => y.ocf != null && y.ni != null && y.ni > 0);
                 if (last) r.accrual = last.ocf < 0.8 * last.ni;
             }
         }
+
+        // Share count: SEC filings first (wide coverage), Yahoo statements as the
+        // fallback for foreign filers. The SEC figure is a weighted average over
+        // each year, so it lags: shares issued late in a year for an acquisition
+        // (ONEOK, Newmont) or converted at an IPO show up a year late and look
+        // like fresh dilution. Yahoo's figure is the count at each year end, which
+        // is the truer measure. Where both exist and differ by more than 5 points
+        // a year, keep Yahoo's. The exception is a Yahoo figure showing the count
+        // falling faster than 15% a year: that is its dual-class miscount
+        // (Brown-Forman), so both are left blank.
+        r.shSrc = r.shCagr != null ? 'Yahoo statements, about 4 years' : null;
+        r.repurchase = null; r.repYear = null;
+        const bb = BUYBACKS[normSym(r.sym)];
+        if (bb) {
+            if (yh2 != null && Math.abs(bb.chgPerYr - yh2) > 5) {
+                if (r.shCagr != null && r.shCagr > -15) r.shSrc = 'Yahoo statements, about 4 years (the SEC figure differs)';
+                else { r.shCagr = null; r.shSrc = 'SEC and Yahoo disagree, left blank'; }
+            }
+            else { r.shCagr = bb.chgPerYr; r.shSrc = 'SEC filings, fiscal ' + bb.y0 + ' to ' + bb.y1; }
+            r.repurchase = bb.repurchase ?? null; r.repYear = bb.repYear ?? null;
+        }
+        // Payout: dividend yield plus the yearly fall in share count. A dividend
+        // alone is half the picture: US companies have spent more on buybacks
+        // than on dividends since the late 1990s. Share count is used instead of
+        // dollars spent because many repurchases only cancel out stock grants.
+        const divKnown = !r.fxSuspect;
+        r.netBuyback = r.shCagr != null ? +(-r.shCagr).toFixed(1) : null;
+        r.payout = (divKnown && r.netBuyback != null) ? +((r.divYield || 0) + r.netBuyback).toFixed(1) : null;
+        // With no share history the test can pass on the dividend alone but
+        // never fail, because buybacks nobody measured could lift it over 2%.
+        const returnsCash = r.payout != null ? r.payout >= 2
+            : r.netBuyback != null ? (r.netBuyback >= 2 ? true : null)
+            : (divKnown && (r.divYield || 0) >= 2 ? true : null);
 
         // Tri-state tests: [label, true|false|null] — null = no data, not counted.
         // Banks/insurers/REITs: gross margin, current ratio and D/E are reporting
@@ -160,7 +207,7 @@ for (const f of readdirSync(DIR)) {
         const vTests = [
             ['Earnings yield >= 6%', T(r.pe != null, r.pe > 0 && (100 / r.pe) >= 6)],
             ['P/B < 1.5', T(r.pb != null, r.pb > 0 && r.pb < 1.5)],
-            ['Pays a dividend', r.paysDiv],
+            ['Returns cash: dividend + net buybacks >= 2%', returnsCash],
             ['Debt/Equity < 1x (positive equity)', isFin ? null : T(r.de != null, r.de >= 0 && r.de < 100)],
             ['ROE >= 12% (real equity)', T(r.roe != null, r.roe >= 12 && (r.de == null || r.de >= 0))],
             ['Positive free cash flow', T(r.fcf != null, r.fcf > 0)],
@@ -269,7 +316,7 @@ function riskOf(r) {
     if (r.note?.verdict === 'avoid') return { tone: 'bad', text: 'RESEARCHED: ' + r.note.text, all: r.note.detail || r.note.text, researched: true };
     if (r.cyc?.flag === 'EPS↓↓' || r.cyc2?.flag === 'EPS↓↓') flags.push(['sev', 'earnings set to halve']);
     else if (r.cyc?.flag === 'EPS↓' || r.cyc2?.flag === 'EPS↓') flags.push(['sev', 'earnings set to fall']);
-    if (r.shCagr != null && r.shCagr >= 5) flags.push(['sev', `printing shares +${r.shCagr}%/yr`]);
+    if (r.shCagr != null && r.shCagr >= 5) flags.push(['sev', `share count +${r.shCagr}%/yr (new stock, a stock-paid acquisition, or a recent IPO)`]);
     if (r.accrual) flags.push(['sev', 'profit not cash-backed']);
     if (r.cyc?.flag === 'PEAK?') flags.push(['warn', 'commodity at a peak']);
     if (r.shortPct != null && r.shortPct >= 15) flags.push(['warn', `${r.shortPct.toFixed(0)}% shorted`]);
@@ -345,6 +392,8 @@ const slim = rows.map(r => ({
     fxSuspect: r.fxSuspect ?? false, paysDiv: r.paysDiv ?? false, risk: r.risk,
     style: r.style,
     shCagr: r.shCagr, accrual: r.accrual,
+    payout: r.payout ?? null, netBuyback: r.netBuyback ?? null, shSrc: r.shSrc ?? '',
+    repurchase: r.repurchase ?? null, repYear: r.repYear ?? null,
     insBuys: r.insBuys ?? null, insSells: r.insSells ?? null, insNetPct: r.insNetPct ?? null,
     vTip: r.vTip, qTip: r.qTip, mTip: r.mTip,
     news: r.news ?? null, newsTip: r.newsTip ?? '',
@@ -408,12 +457,13 @@ ${readingList.map(({ theme, pick, alts }) => `<tr>
 <table><thead><tr>
   <th data-k="sym">Ticker</th><th data-k="name">Name</th><th data-k="sector">Sector</th><th data-k="bucket">Cap</th>
   <th data-k="style" title="DEEP VALUE = genuinely cheap on earnings and book. COMPOUNDER = high-quality with momentum, NOT cheap. GARP = growth at a reasonable price. A cheap tanker and an expensive chipmaker should not compete on one number.">Style</th>
-  <th data-k="v" title="Value 0-7: earnings yield, P/B, dividend, D/E, ROE, FCF, not diluting">V</th>
+  <th data-k="v" title="Value 0-7: earnings yield, P/B, payout (dividend + net buybacks), D/E, ROE, FCF, not diluting">V</th>
   <th data-k="q" title="Quality 0-6: ROA, gross margin, op margin, current ratio, earnings growth, revenue growth. Gross margin / current ratio / D/E not asked of financials.">Q</th>
   <th data-k="m" title="Momentum 0-3: 52w return >0, >10%, near 52w high">M</th>
   <th data-k="total" title="Passes across all tests (max 16)">Total</th>
   <th data-k="marketCap">Mkt Cap</th><th data-k="pe">P/E</th><th data-k="fwdPe" title="Price divided by FORECAST earnings for next year">fP/E</th>
   <th data-k="evEbitda">EV/EBITDA</th><th data-k="pb">P/B</th><th data-k="divYield">Div</th>
+  <th data-k="payout" title="Dividend yield plus net buybacks, where net buybacks is the yearly fall in share count. Green at 2% or more. Red when the share count grows faster than the dividend pays. Muted = dividend only, no share history. Hover for the parts.">Payout</th>
   <th data-k="de" title="Debt to equity. Green under 0.5x, red above 2x.">D/E</th>
   <th data-k="margin" title="Net profit margin, coloured against the SECTOR MEDIAN — green if above it, red if below. Hover shows the sector's median, because 8% is terrible for a bank and heroic for a grocer.">NetM vs sector</th>
   <th data-k="roe">ROE</th><th data-k="w52">52w</th>
@@ -421,7 +471,7 @@ ${readingList.map(({ theme, pick, alts }) => `<tr>
   <th title="Cycle context. PEAK?/TROUGH = commodity percentile for Energy/Materials. EPS↓ = analysts expect a big earnings drop — the low P/E is peak-cycle, not cheapness. ACCR = profit not backed by operating cash.">Cycle</th>
   <th data-k="insNetPct" title="Insider net buying, last 6 months. Insider BUYING has real predictive power; selling mostly doesn't.">Ins</th>
   <th data-k="news" title="Crude keyword score of recent headlines (recency-weighted). Top composite scorers only. Hover reads the actual headlines.">News</th>
-  <th data-k="shCagr" title="Share count change per year over ~4y. Negative (green) = buybacks. Above +5%/yr (red) = printing shares.">ΔSh/yr</th>
+  <th data-k="shCagr" title="Share count change per year. Negative (green) = net buybacks. Above +5%/yr (red) = the count is growing: new stock, an acquisition paid in shares, or a recent IPO. Hover a cell for its source.">ΔSh/yr</th>
   <th data-k="shortPct" title="Short interest as % of float">Short%</th>
   <th data-k="mf" title="Greenblatt-style rank: cheapest earnings yield + best ROA. 1 = best in universe.">MF#</th>
   <th data-k="cov" title="How many of the 16 tests had data. Rows with fewer than 9 answerable are greyed and sorted below.">Cov</th>
@@ -429,11 +479,11 @@ ${readingList.map(({ theme, pick, alts }) => `<tr>
 </tr></thead><tbody id="tb"></tbody></table>
 </div>
 <footer>
-Scores: <b>V</b>alue 0-7 (earnings yield ≥6%, P/B&lt;1.5, pays a dividend, debt/equity&lt;1× with positive equity, ROE≥12%, positive free cash flow, not diluting &gt;5%/yr) ·
+Scores: <b>V</b>alue 0-7 (earnings yield ≥6%, P/B&lt;1.5, returns cash (dividend yield plus net buybacks of 2% or more), debt/equity&lt;1× with positive equity, ROE≥12%, positive free cash flow, not diluting &gt;5%/yr) ·
 <b>Q</b>uality 0-6 (ROA≥5%, gross margin≥30%, op margin≥10%, current ratio≥1.2, earnings &amp; revenue growing — margin/liquidity/leverage tests are not asked of banks, insurers or REITs, where they are reporting conventions rather than quality signals) ·
 <b>M</b>omentum 0-3 (52w return &gt;0 / &gt;10% / within 10% of high) · MF# = Greenblatt-style cheap+good rank.
 "No data" no longer counts as a failed test: Cov shows how many tests were answerable, and thin-data rows (Cov &lt; 9) are greyed and sorted below full-coverage rows.
-ΔSh/yr and the ACCR flag come from 4 years of annual statements, fetched for top candidates only.
+Share-count change (ΔSh/yr, and the buyback half of Payout) comes from SEC filings over two fiscal years for most US companies, with Yahoo statements as the fallback for foreign filers. The ACCR flag comes from annual statements, fetched for top candidates only.
 Factor research finds combined value+quality+momentum portfolios historically beat single-factor picks — that's what Total approximates.
 A high score is a research candidate, not a recommendation: always ask WHY it's cheap. Educational tool; not investment advice.
 </footer>
@@ -474,6 +524,9 @@ function render() {
     '<td class="num">' + fmt(r.pe) + '</td><td class="num">' + fmt(r.fwdPe) + '</td>' +
     '<td class="num">' + fmt(r.evEbitda) + '</td><td class="num">' + fmt(r.pb,2) + '</td>' +
     '<td class="num">' + (r.divYield ? fmt(r.divYield,2)+'%' : '—') + '</td>' +
+    (r.fxSuspect ? '<td>—</td>' : r.payout != null
+      ? '<td class="num sc" style="color:' + (r.payout >= 2 ? 'var(--good)' : r.payout < 0 ? 'var(--bad)' : 'var(--ink)') + '" title="Dividend ' + fmt(r.divYield || 0, 2) + '% + net buybacks ' + (r.netBuyback > 0 ? '+' : '') + fmt(r.netBuyback) + '% a year = ' + fmt(r.payout) + '%. Share count from ' + esc(r.shSrc) + '.' + (r.repurchase > 0 ? ' Spent $' + cap(r.repurchase) + ' on repurchases in ' + r.repYear + '.' : '') + (r.netBuyback < 0 ? ' The share count is rising: new stock, an acquisition paid in shares, or a recent IPO.' : '') + '">' + fmt(r.payout) + '%</td>'
+      : '<td class="num sc" style="color:var(--muted)" title="Dividend only. No share history for this company, so buybacks are not counted.">' + (r.divYield ? fmt(r.divYield, 2) + '%' : '—') + '</td>') +
     (r.de == null ? '<td>—</td>' : '<td class="num" style="color:' + (r.de <= 50 ? 'var(--good)' : r.de >= 200 ? 'var(--bad)' : 'var(--ink)') + '">' + (r.de/100).toFixed(2) + 'x</td>') +
     (r.margin == null ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.secMargin != null ? (r.margin >= r.secMargin ? 'var(--good)' : 'var(--bad)') : 'var(--ink)') + '" title="' +
         (r.secMargin != null ? esc(r.sector) + ' median ' + fmt(r.secMargin) + '% — this company ' + (r.margin >= r.secMargin ? '+' : '') + fmt(r.margin - r.secMargin) + ' points ' + (r.margin >= r.secMargin ? 'above' : 'below') : 'no sector median') + '">' +
@@ -492,7 +545,7 @@ function render() {
         (r.accrual ? ' <span style="color:var(--bad)" title="Reported profit is not backed by operating cash flow (cash < 80% of net income) — earnings quality warning (Sloan 1996)">ACCR</span>' : '') + '</td>') +
     (r.insNetPct == null || (r.insBuys === 0 && r.insSells === 0) ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.insNetPct > 0 ? 'var(--good)' : r.insNetPct < 0 ? 'var(--bad)' : 'var(--muted)') + '" title="' + r.insBuys + ' insider buys, ' + r.insSells + ' sells in 6 months; net change in insider holdings ' + fmt(r.insNetPct) + '%">' + (r.insNetPct > 0 ? 'buy' : r.insNetPct < 0 ? 'sell' : 'flat') + '</td>') +
     (r.news == null ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.news > 0 ? 'var(--good)' : r.news < 0 ? 'var(--bad)' : 'var(--muted)') + '" title="' + esc(r.newsTip) + '">' + (r.news > 0 ? '+' : '') + r.news + '</td>') +
-    (r.shCagr == null ? '<td>—</td>' : '<td class="num" style="color:' + (r.shCagr <= -1 ? 'var(--good)' : r.shCagr >= 5 ? 'var(--bad)' : 'var(--muted)') + '">' + (r.shCagr > 0 ? '+' : '') + fmt(r.shCagr) + '%</td>') +
+    (r.shCagr == null ? '<td' + (r.shSrc ? ' class="sc" title="' + esc(r.shSrc) + '"' : '') + '>—</td>' : '<td class="num sc" title="' + esc(r.shSrc) + '" style="color:' + (r.shCagr <= -1 ? 'var(--good)' : r.shCagr >= 5 ? 'var(--bad)' : 'var(--muted)') + '">' + (r.shCagr > 0 ? '+' : '') + fmt(r.shCagr) + '%</td>') +
     '<td class="num">' + fmt(r.shortPct) + '%</td>' +
     '<td class="num">' + (r.mf ?? '—') + '</td>' +
     '<td class="num" style="color:' + (r.covOk ? 'var(--muted)' : 'var(--bad)') + '">' + r.cov + '/16</td>' +
