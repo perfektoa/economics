@@ -628,8 +628,12 @@ const html = `<!doctype html>
 :root { --bg:#16150f; --panel:#1e1c14; --line:#37331f; --ink:#e6e1d3; --muted:#9d9683;
   --accent:#e8b23c; --good:#4aa869; --bad:#d65344; }
 * { box-sizing:border-box; }
-body { background:var(--bg); color:var(--ink); font-family:Consolas,'Cascadia Mono',monospace; margin:0; padding:18px; font-size:13px; }
-.wrap { max-width:1500px; margin:0 auto; }
+body { background:var(--bg); color:var(--ink); font-family:Consolas,'Cascadia Mono',monospace; margin:0; padding:0; font-size:13px; }
+/* The page itself scrolls sideways, so the scrollbar sits at the bottom of the
+   window. .wrap grows to the width of the table. .pin holds everything else at
+   the width of the window, so it stays put while the table moves. */
+.wrap { width:max-content; min-width:100%; padding:14px 0; }
+.pin { position:sticky; left:0; width:calc(100vw - 18px); max-width:1536px; padding:0 18px; }
 h1 { font-size:18px; letter-spacing:1px; margin:0 0 4px; }
 .sub { color:var(--muted); margin-bottom:12px; }
 .controls { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px; align-items:center; }
@@ -638,7 +642,22 @@ table { border-collapse:collapse; width:100%; font-size:12.5px; }
 th,td { padding:4px 7px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
 th { color:var(--muted); text-transform:uppercase; font-size:10px; letter-spacing:.5px; cursor:pointer; user-select:none; position:sticky; top:0; background:var(--bg); }
 th:hover { color:var(--accent); }
-td:nth-child(-n+4),th:nth-child(-n+4) { text-align:left; }
+#grid { border-collapse:separate; border-spacing:0; min-width:100%; }
+#grid th, #grid td { padding:4px 5px; }
+#grid th { vertical-align:bottom; line-height:1.25; z-index:2; }
+#grid td:nth-child(-n+3), #grid th:nth-child(-n+3) { text-align:left; }
+#grid td:last-child, #grid th:last-child { padding-right:18px; }
+/* Ticker and name stay in view while the other columns scroll under them.
+   --c1 is the width of the ticker column, measured by freeze() below. */
+#grid td:nth-child(-n+2), #grid th:nth-child(-n+2) { position:sticky; background:var(--bg); }
+#grid td:nth-child(1), #grid th:nth-child(1) { left:0; padding-left:18px; }
+#grid td:nth-child(2), #grid th:nth-child(2) { left:var(--c1, 80px); border-right:1px solid var(--line); }
+#grid td:nth-child(-n+2) { z-index:1; }
+#grid th:nth-child(-n+2) { z-index:3; }
+#grid tbody tr:hover td { background:#262319; }
+.tk { color:var(--accent); font-weight:700; cursor:pointer; }
+.nm { width:176px; overflow:hidden; text-overflow:ellipsis; }
+@media (max-width:760px) { #grid td:nth-child(2), #grid th:nth-child(2) { left:auto; } .nm { width:120px; } }
 .sc { font-weight:700; cursor:help; }
 .cardbox { border:1px solid var(--accent); border-radius:6px; background:var(--panel); padding:10px 12px; margin:10px 0; }
 .cardtop { display:flex; justify-content:space-between; align-items:baseline; gap:10px; }
@@ -660,12 +679,13 @@ td:nth-child(-n+4),th:nth-child(-n+4) { text-align:left; }
 .total { color:var(--accent); font-size:14px; }
 .num { font-variant-numeric:tabular-nums; }
 .thin td { opacity:0.45; }
+#grid .thin td:nth-child(-n+2) { opacity:1; color:#6f6a5b; } #grid .thin .tk { color:#806a34; }
 .styletag { font-size:10px; padding:1px 5px; border-radius:3px; border:1px solid var(--line); }
 .banner { background:var(--panel); border:1px solid var(--bad); border-radius:6px; padding:8px 12px; margin-bottom:10px; color:var(--ink); }
 .clusterchip { color:var(--bad); font-size:10px; vertical-align:super; cursor:help; }
 footer { color:var(--muted); margin-top:18px; font-size:11px; line-height:1.6; border-top:1px solid var(--line); padding-top:10px; }
 .count { color:var(--muted); margin-left:auto; }
-</style></head><body><div class="wrap">
+</style></head><body><div class="wrap"><div class="pin">
 <h1>VALUE SCREENER <span style="color:var(--muted)">— real world</span></h1>
 <div class="sub">${rows.length.toLocaleString()} US common stocks (mega → micro cap) · value and quality graded against each company's own industry · data ${asOf} UTC · <a href="dashboard.html" style="color:var(--accent)">economics monitor →</a></div>
 ${clusterBanner ? `<div class="banner"><b style="color:var(--bad)">ONE BET, SEVERAL TICKERS:</b> ${clusterBanner}. Names in one industry rise and fall together — treat each group as a single idea, not independent picks.</div>` : ''}
@@ -692,32 +712,31 @@ ${readingList.map(({ theme, pick, alts }) => `<tr>
   <select id="checks" title="How many of the yes-or-no checks a company may fail and still be listed."><option value="9">Any checks</option><option value="1" selected>At most one check failed</option><option value="0">No check failed</option></select>
   <span class="count" id="count"></span>
 </div>
-<div style="overflow-x:auto;">
-<table><thead><tr>
-  <th data-k="sym">Ticker</th><th data-k="name">Name</th><th data-k="sector">Sector</th><th data-k="bucket">Cap</th>
+</div>
+<table id="grid"><thead><tr>
+  <th data-k="sym">Ticker</th><th data-k="name" title="Hover a cell for the full name and the industry.">Name</th><th data-k="sector" title="Sector, shortened. Hover a cell for the full sector, the industry and the size class.">Sector</th>
   <th data-k="style" title="DEEP VALUE = cheap in plain terms (P/E under 12, price to book under 1.5) and cheap for its own industry. COMPOUNDER = high quality for its industry with momentum, NOT cheap. GARP = growth at a reasonable price. A cheap tanker and an expensive chipmaker should not compete on one number.">Style</th>
   <th data-k="val" title="Value grade, 0 to 100: the average of the company's ranks inside its own industry on earnings yield, price to book, EV/EBITDA and free cash flow yield. 50 is the middle of the industry. A company with no earnings scores 0 on earnings yield. Banks and insurers are ranked on earnings yield and price to book only. REITs use operating cash flow in place of earnings. Hover a cell for each rank.">Value</th>
   <th data-k="qual" title="Quality grade, 0 to 100: the average of the company's ranks inside its own industry on return on equity, return on assets, operating margin, gross margin, debt to equity and current ratio. A negative return or margin scores 0. Banks, insurers and REITs are ranked on the two returns and operating margin only. Hover a cell for each rank.">Quality</th>
   <th data-k="avg" title="The average of the Value and Quality grades. The table starts sorted on it.">Avg</th>
   <th data-k="chkFail" title="Yes-or-no checks passed, out of those that could be answered: positive free cash flow, dividend plus net buybacks of 2% or more, share count not rising over 5% a year, earnings growing, revenue growing. They mean the same in any industry, so they are counted and not ranked. Companies burning cash get three different checks. Hover a cell for the list. Click to sort by fewest failed.">Checks</th>
   <th data-k="m" title="Momentum 0-3: 52w return >0, >10%, near 52w high">M</th>
+  <th title="Everything flagged on this row, as a count. Red = something serious, amber = worth knowing, green tick = nothing flagged. Hover a cell for the full list in plain language.">⚑</th>
+  <th title="Cycle context. PEAK?/TROUGH = commodity percentile for Energy/Materials. EPS↓ = analysts expect a big earnings drop, so the low P/E is peak-cycle and not cheapness. ACCR = profit not backed by operating cash.">Cycle</th>
   <th data-k="marketCap">Mkt Cap</th><th data-k="pe" title="Hover a cell for the median P/E of the company's industry. A grade ranks a company against its industry, so it cannot tell you when the whole industry is expensive.">P/E</th><th data-k="fwdPe" title="Price divided by FORECAST earnings for next year">fP/E</th>
-  <th data-k="evEbitda">EV/EBITDA</th><th data-k="pb">P/B</th><th data-k="divYield">Div</th>
-  <th data-k="netBuyback" title="Net buybacks per year: how fast the share count is falling. +3% means the company retired 3% of its shares a year, after counting the shares it handed to employees. Green at 1% or more. A negative number means the count is growing (red past -5%): new stock, an acquisition paid in shares, or a recent IPO. Hover a cell for the source and the dollars spent.">Net buybacks</th>
-  <th data-k="payout" title="Dividend yield plus net buybacks. Green at 2% or more. Red when the share count grows faster than the dividend pays. Muted = dividend only, no share history. Hover for the parts.">Div + buybacks</th>
+  <th data-k="evEbitda">EV/<br>EBITDA</th><th data-k="pb">P/B</th><th data-k="divYield">Div</th>
+  <th data-k="netBuyback" title="Net buybacks per year: how fast the share count is falling. +3% means the company retired 3% of its shares a year, after counting the shares it handed to employees. Green at 1% or more. A negative number means the count is growing (red past -5%): new stock, an acquisition paid in shares, or a recent IPO. Hover a cell for the source and the dollars spent.">Net<br>buybacks</th>
+  <th data-k="payout" title="Dividend yield plus net buybacks. Green at 2% or more. Red when the share count grows faster than the dividend pays. Muted = dividend only, no share history. Hover for the parts.">Div +<br>buybacks</th>
   <th data-k="de" title="Debt to equity. Green under 0.5x, red above 2x.">D/E</th>
-  <th data-k="margin" title="Net profit margin, coloured against the SECTOR MEDIAN — green if above it, red if below. Hover shows the sector's median, because 8% is terrible for a bank and heroic for a grocer.">NetM vs sector</th>
+  <th data-k="margin" title="Net profit margin, coloured against the sector median: green above it, red below. Hover a cell for the median and the gap, because 8% is terrible for a bank and heroic for a grocer.">Net<br>margin</th>
   <th data-k="roe">ROE</th><th data-k="w52">52w</th>
-  <th title="Everything flagged on this row, compressed. Red = something serious, amber = worth knowing, green tick = nothing flagged. HOVER for the full plain-language list — the text lives in the tooltip now instead of eating the table.">⚑</th>
-  <th title="Cycle context. PEAK?/TROUGH = commodity percentile for Energy/Materials. EPS↓ = analysts expect a big earnings drop — the low P/E is peak-cycle, not cheapness. ACCR = profit not backed by operating cash.">Cycle</th>
   <th data-k="insNetPct" title="Insider net buying, last 6 months. Insider BUYING has real predictive power; selling mostly doesn't.">Ins</th>
   <th data-k="news" title="Crude keyword score of recent headlines (recency-weighted). Top-ranked companies only. Hover reads the actual headlines.">News</th>
   <th data-k="shortPct" title="Short interest as % of float">Short%</th>
   <th data-k="mf" title="Greenblatt-style rank: cheapest earnings yield + best ROA. 1 = best in universe.">MF#</th>
   <th data-k="peg">PEG</th><th data-k="beta">Beta</th>
 </tr></thead><tbody id="tb"></tbody></table>
-</div>
-<footer>
+<div class="pin"><footer>
 <b>Value</b> and <b>Quality</b> are grades from 0 to 100. Each is the average of the company's ranks inside its own industry: 50 is the middle of the industry and 100 the best in it. Peers are the industry when at least ${MIN_PEERS} of its companies report the number, and the sector otherwise.
 Value ranks earnings yield, price to book, EV/EBITDA and free cash flow yield. Quality ranks return on equity, return on assets, operating margin, gross margin, debt to equity and current ratio.
 A company with no earnings scores 0 on earnings yield, and a negative return or margin scores 0 whatever its peers did. A measure with no data is left out of the average.<br>
@@ -729,7 +748,7 @@ A grade cannot tell you when a whole industry is expensive: the cheapest third o
 Share-count change (Net buybacks, and the buyback half of Div + buybacks) comes from SEC filings for US companies and most foreign ones, with Yahoo statements as the fallback. The ACCR flag comes from annual statements, fetched for top-ranked companies only.
 Rows with too little data to grade are greyed and sorted last.
 A high grade is a research candidate, not a recommendation: always ask WHY it's cheap. Educational tool; not investment advice.
-</footer>
+</footer></div>
 </div>
 <script>
 const DATA = ${JSON.stringify(slim).replace(/</g, '\\u003c')};
@@ -739,6 +758,8 @@ const fmt = (v, d=1) => v == null || !isFinite(v) ? '—' : (+v).toLocaleString(
 const cap = (v) => v == null ? '—' : v >= 1e12 ? (v/1e12).toFixed(2)+'T' : v >= 1e9 ? (v/1e9).toFixed(1)+'B' : (v/1e6).toFixed(0)+'M';
 // Grade colour: green in the best third of the industry, red in the worst third.
 const gcol = (g) => g == null ? 'var(--muted)' : g >= 67 ? 'var(--good)' : g <= 33 ? 'var(--bad)' : 'var(--ink)';
+// Short sector names for the table. The cell tooltip and the filter keep the full name.
+const SECT = { 'Financial Services':'Financials', 'Consumer Cyclical':'Cons Cycl', 'Consumer Defensive':'Cons Def', 'Communication Services':'Comm Svcs', 'Basic Materials':'Materials' };
 function render() {
   const q = document.getElementById('q').value.toLowerCase();
   const sec = document.getElementById('sector').value;
@@ -764,19 +785,28 @@ function render() {
   });
   document.getElementById('count').textContent = rows.length.toLocaleString() + ' companies';
   document.getElementById('tb').innerHTML = rows.slice(0, 800).map(r => '<tr' + (r.tier === 0 ? ' class="thin" title="Too little data to grade this company"' : '') + '>' +
-    '<td data-sym="' + esc(r.sym) + '" title="Click for the one-page view" style="color:var(--accent);font-weight:700;cursor:pointer">' + esc(r.sym) +
+    '<td data-sym="' + esc(r.sym) + '" title="Click for the one-page view" class="tk">' + esc(r.sym) +
     (r.cluster ? '<span class="clusterchip" title="One of ' + r.cluster.n + ' ' + esc(r.cluster.ind) + ' names near the top — these move together; treat the group as ONE bet. Highest-ranked of the group: ' + esc(r.cluster.best) + '">×' + r.cluster.n + '</span>' : '') + '</td>' +
-    '<td title="' + esc(r.industry || '') + '">' + esc((r.name||'').slice(0,32)) + '</td><td style="color:var(--muted)">' + esc(r.sector||'') + '</td>' +
-    '<td style="color:var(--muted)">' + esc(r.bucket) + '</td>' +
+    '<td title="' + esc((r.name || '') + ' · ' + (r.industry || '')) + '"><div class="nm">' + esc(r.name || '') + '</div></td>' +
+    '<td style="color:var(--muted)" title="' + esc((r.sector || '') + ' · ' + (r.industry || '') + ' · ' + r.bucket + ' cap') + '">' + esc(SECT[r.sector] || r.sector || '') + '</td>' +
     '<td>' + (r.style ? '<span class="styletag" style="color:' + (r.style === 'DEEP VALUE' ? '#4489c8' : r.style === 'COMPOUNDER' ? '#4aa869' : '#bd8a1e') + '">' + r.style + '</span>' : '') +
       (r.fxSuspect ? ' <span class="clusterchip" title="Reports earnings in a foreign currency against a dollar share price, so forward P/E, EV/EBITDA and dividend yield came back several times too low. Those four are blanked rather than shown wrong. Trailing P/E, P/B and ROE are ratios of like-for-like figures and remain trustworthy.">FX</span>' : '') + '</td>' +
     (r.burning
-      ? '<td colspan="3" class="sc" style="color:' + (r.runway == null ? 'var(--muted)' : r.runway < 1 ? 'var(--bad)' : r.runway < 2 ? 'var(--accent)' : 'var(--ink)') + '" title="' + esc(r.burnTip) + '">burning cash · ' + (r.runway == null ? 'years left unknown' : (r.runway >= 10 ? '10+' : fmt(r.runway)) + ' yrs left') + '</td>'
+      ? '<td colspan="3" class="sc" style="color:' + (r.runway == null ? 'var(--muted)' : r.runway < 1 ? 'var(--bad)' : r.runway < 2 ? 'var(--accent)' : 'var(--ink)') + '" title="' + esc(r.burnTip) + '">burning · ' + (r.runway == null ? 'unknown' : fmt(r.runway) + ' yrs') + '</td>'
       : '<td class="sc" style="color:' + gcol(r.val) + '" title="' + esc(r.valTip) + '">' + (r.val ?? '—') + '</td>' +
         '<td class="sc" style="color:' + gcol(r.qual) + '" title="' + esc(r.qualTip) + '">' + (r.qual ?? '—') + '</td>' +
         '<td class="sc total">' + (r.avg ?? '—') + '</td>') +
     '<td class="sc" style="color:' + (r.chkN === 0 ? 'var(--muted)' : r.chkFail === 0 ? 'var(--good)' : r.chkFail >= 2 ? 'var(--bad)' : 'var(--ink)') + '" title="' + esc(r.chkTip) + '">' + r.chk + '/' + r.chkN + '</td>' +
     '<td class="sc mm" title="' + esc(r.mTip) + '">' + r.m + '</td>' +
+    // Flags as a count, with the full list in the tooltip. They sit beside the
+    // grades because they say whether a good grade can be trusted.
+    (r.risk.tone === 'good' || !r.risk.all ? '<td style="color:var(--good)">✓</td>' :
+      '<td class="sc" style="color:var(--' + (r.risk.tone === 'bad' ? 'bad' : 'accent') + ');font-weight:700;white-space:nowrap" title="' + esc(r.risk.all) + '">' +
+      (r.risk.tone === 'bad' ? '●' : '◐') + ' ' + (r.risk.all.split('\\n').filter(Boolean).length) + '</td>') +
+    ((r.cyc == null && r.cyc2 == null && !r.accrual) ? '<td>—</td>' : '<td class="sc">' +
+        (r.cyc ? '<span style="color:var(--' + (r.cyc.tone === 'bad' ? 'bad' : r.cyc.tone === 'good' ? 'good' : 'muted') + ')" title="' + esc(r.cyc.tip) + '">' + r.cyc.flag + '</span>' : '') +
+        (r.cyc2 ? ' <span style="color:var(--' + (r.cyc2.tone === 'bad' ? 'bad' : r.cyc2.tone === 'good' ? 'good' : 'muted') + ')" title="' + esc(r.cyc2.tip) + '">' + r.cyc2.flag + '</span>' : '') +
+        (r.accrual ? ' <span style="color:var(--bad)" title="Reported profit is not backed by operating cash flow (cash < 80% of net income) — earnings quality warning (Sloan 1996)">ACCR</span>' : '') + '</td>') +
     '<td class="num">' + cap(r.marketCap) + '</td>' +
     '<td class="num' + (r.pePeer ? ' sc" title="' + esc(r.pePeer) : '') + '">' + fmt(r.pe) + '</td><td class="num">' + fmt(r.fwdPe) + '</td>' +
     '<td class="num">' + fmt(r.evEbitda) + '</td><td class="num">' + fmt(r.pb,2) + '</td>' +
@@ -789,28 +819,26 @@ function render() {
     (r.de == null ? '<td>—</td>' : '<td class="num" style="color:' + (r.de <= 50 ? 'var(--good)' : r.de >= 200 ? 'var(--bad)' : 'var(--ink)') + '">' + (r.de/100).toFixed(2) + 'x</td>') +
     (r.margin == null ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.secMargin != null ? (r.margin >= r.secMargin ? 'var(--good)' : 'var(--bad)') : 'var(--ink)') + '" title="' +
         (r.secMargin != null ? esc(r.sector) + ' median ' + fmt(r.secMargin) + '% — this company ' + (r.margin >= r.secMargin ? '+' : '') + fmt(r.margin - r.secMargin) + ' points ' + (r.margin >= r.secMargin ? 'above' : 'below') : 'no sector median') + '">' +
-        fmt(r.margin) + '%' + (r.secMargin != null ? ' <span style="opacity:0.65;font-size:10px">(' + (r.margin >= r.secMargin ? '+' : '') + fmt(r.margin - r.secMargin) + ')</span>' : '') + '</td>') +
+        fmt(r.margin) + '%</td>') +
     '<td class="num">' + fmt(r.roe) + '%</td>' +
     '<td class="num" style="color:' + (r.w52 > 0 ? 'var(--good)' : 'var(--bad)') + '">' + fmt(r.w52) + '%</td>' +
-    // Flags, compressed to a chip: severity count with the full plain-language
-    // list in the tooltip. The prose column ate half the screen and pushed
-    // every actual metric off the right edge.
-    (r.risk.tone === 'good' || !r.risk.all ? '<td style="color:var(--good)">✓</td>' :
-      '<td class="sc" style="color:var(--' + (r.risk.tone === 'bad' ? 'bad' : 'accent') + ');font-weight:700;white-space:nowrap" title="' + esc(r.risk.all) + '">' +
-      (r.risk.tone === 'bad' ? '●' : '◐') + ' ' + (r.risk.all.split('\\n').filter(Boolean).length) + '</td>') +
-    ((r.cyc == null && r.cyc2 == null && !r.accrual) ? '<td>—</td>' : '<td class="sc">' +
-        (r.cyc ? '<span style="color:var(--' + (r.cyc.tone === 'bad' ? 'bad' : r.cyc.tone === 'good' ? 'good' : 'muted') + ')" title="' + esc(r.cyc.tip) + '">' + r.cyc.flag + '</span>' : '') +
-        (r.cyc2 ? ' <span style="color:var(--' + (r.cyc2.tone === 'bad' ? 'bad' : r.cyc2.tone === 'good' ? 'good' : 'muted') + ')" title="' + esc(r.cyc2.tip) + '">' + r.cyc2.flag + '</span>' : '') +
-        (r.accrual ? ' <span style="color:var(--bad)" title="Reported profit is not backed by operating cash flow (cash < 80% of net income) — earnings quality warning (Sloan 1996)">ACCR</span>' : '') + '</td>') +
     (r.insNetPct == null || (r.insBuys === 0 && r.insSells === 0) ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.insNetPct > 0 ? 'var(--good)' : r.insNetPct < 0 ? 'var(--bad)' : 'var(--muted)') + '" title="' + r.insBuys + ' insider buys, ' + r.insSells + ' sells in 6 months; net change in insider holdings ' + fmt(r.insNetPct) + '%">' + (r.insNetPct > 0 ? 'buy' : r.insNetPct < 0 ? 'sell' : 'flat') + '</td>') +
     (r.news == null ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.news > 0 ? 'var(--good)' : r.news < 0 ? 'var(--bad)' : 'var(--muted)') + '" title="' + esc(r.newsTip) + '">' + (r.news > 0 ? '+' : '') + r.news + '</td>') +
     '<td class="num">' + fmt(r.shortPct) + '%</td>' +
     '<td class="num">' + (r.mf ?? '—') + '</td>' +
     '<td class="num">' + fmt(r.peg,2) + '</td><td class="num">' + fmt(r.beta,2) + '</td></tr>').join('');
+  freeze();
 }
+// Tell the stylesheet how wide the ticker column came out, so the name column
+// stays in view right beside it.
+function freeze() {
+  const w = document.querySelector('#grid th').getBoundingClientRect().width;
+  document.documentElement.style.setProperty('--c1', Math.floor(w) + 'px');
+}
+window.addEventListener('resize', freeze);
 document.querySelectorAll('th[data-k]').forEach(th => th.addEventListener('click', () => {
   const k = th.dataset.k;
-  const asc = ['sym','name','sector','bucket','mf','style','chkFail'];
+  const asc = ['sym','name','sector','mf','style','chkFail'];
   sortDir = (sortK === k) ? -sortDir : (asc.includes(k) ? 1 : -1);
   sortK = k; render();
 }));
