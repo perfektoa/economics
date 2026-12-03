@@ -8,6 +8,8 @@
 // against the right one.
 
 // Fewer peers than this and the industry is too small to rank against.
+// Keep equal to MIN_PEERS in build-screener.mjs, so the ranks in the table
+// below agree with the ranks inside the grades.
 var CARD_MIN_PEERS = 8;
 
 // kind decides the wording and which direction counts as favourable.
@@ -15,10 +17,11 @@ var CARD_METRICS = [
     { head: 'Price' },
     { k: 'pe',       label: 'P/E',                kind: 'price', d: 1, none: 'no earnings' },
     { k: 'fwdPe',    label: 'Forward P/E',        kind: 'price', d: 1 },
-    { k: 'evEbitda', label: 'EV/EBITDA',          kind: 'price', d: 1, notFin: true },
+    { k: 'evEbitda', label: 'EV/EBITDA',          kind: 'price', d: 1, notBank: true },
     { k: 'pb',       label: 'Price to book',      kind: 'price', d: 2 },
     { k: 'ps',       label: 'Price to sales',     kind: 'price', d: 1 },
     { k: 'fcfY',     label: 'Free cash flow yield', kind: 'yield', d: 1, unit: '%' },
+    { k: 'ocfY',     label: 'Operating cash flow yield', kind: 'yield', d: 1, unit: '%' },
     { head: 'Profit' },
     { k: 'margin',   label: 'Net margin',         kind: 'profit', d: 1, unit: '%' },
     { k: 'opM',      label: 'Operating margin',   kind: 'profit', d: 1, unit: '%' },
@@ -29,8 +32,8 @@ var CARD_METRICS = [
     { head: 'Debt and payout' },
     { k: 'de',       label: 'Debt to equity',     kind: 'debt', d: 2, unit: 'x', scale: 0.01, notFin: true },
     { k: 'divYield', label: 'Dividend yield',     kind: 'payout', d: 2, unit: '%' },
-    { k: 'payout',   label: 'Payout (dividend + net buybacks)', kind: 'payout', d: 1, unit: '%' },
-    { k: 'shCagr',   label: 'Share count change per year', kind: 'shares', d: 1, unit: '%' },
+    { k: 'netBuyback', label: 'Net buybacks per year (fall in share count)', kind: 'payout', d: 1, unit: '%' },
+    { k: 'payout',   label: 'Dividend + net buybacks', kind: 'payout', d: 1, unit: '%' },
     { head: 'Market' },
     { k: 'w52',      label: '52-week return',     kind: 'neutral', d: 1, unit: '%' },
     { k: 'shortPct', label: 'Short interest',     kind: 'short', d: 1, unit: '%' },
@@ -45,14 +48,14 @@ var CARD_KINDS = {
     growth:  ['faster', 'slower', 1],
     debt:    ['more debt', 'less debt', -1],
     payout:  ['returns more', 'returns less', 1],
-    shares:  ['issuing more stock', 'issuing less stock', -1],
     'short': ['more bets against it', 'fewer bets against it', -1],
     neutral: ['', '', 0]
 };
 
 var CARD_CYCLICAL = /oil|gas|coal|gold|silver|copper|steel|aluminum|mining|metals|shipping|semiconductor|residential construction|airlines|auto manufacturers|chemicals|agricultural inputs|lumber|paper/i;
 
-function cardIsFin(r) { return /financial services/i.test(r.sector || '') || /^REIT/i.test(r.industry || ''); }
+// Banks, insurers and REITs. The build decides the group, so the card and the grades agree.
+function cardIsFin(r) { return r.group === 'financial' || r.group === 'reit'; }
 
 // Values of one metric across a peer list, sorted.
 function cardVals(peers, k, positiveOnly) {
@@ -72,6 +75,7 @@ function cardPct(sorted, v) {
 
 function cardWarnings(r, indPeers, usingSector) {
     var w = [];
+    if (r.burning) w.push(r.burnTip);
     if (usingSector) {
         w.push('Only ' + indPeers.length + ' companies share this industry, which is too few to rank against. The comparison uses the whole ' + (r.sector || 'sector') + ' sector instead. A sector is a loose group: inside Industrials the typical net margin runs from about 0% (waste services) to 27% (shipping).');
     }
@@ -81,15 +85,18 @@ function cardWarnings(r, indPeers, usingSector) {
         w.push(losing + ' of ' + withMargin.length + ' peers lose money. A company with no earnings has no P/E, so the P/E and EV/EBITDA rows rank this company against the profitable ones only.');
     }
     if (/^REIT/i.test(r.industry || '')) {
-        w.push('This is a REIT. Accounting rules make property owners deduct depreciation on buildings that mostly hold their value, so reported profit is too low and P/E looks worse than the business is. The usual measure is funds from operations, which this page does not have.');
+        w.push('This is a REIT. Accounting rules make property owners deduct depreciation on buildings that mostly hold their value, so reported profit is too low and P/E looks worse than the business is. The usual measure is funds from operations, which this page does not have. The value grade ranks operating cash flow against the share price in its place.');
     } else if (cardIsFin(r)) {
-        w.push('This is a bank, insurer or other financial company. Borrowing is the business, so debt to equity, gross margin and EV/EBITDA do not mean what they mean elsewhere and are left out. Price to book and return on equity are the usual measures.');
+        w.push('This is a bank, insurer or other financial company. Borrowing is the business, so debt to equity, gross margin, EV/EBITDA and free cash flow do not mean what they mean elsewhere and are left out of the grades. Price to book and return on equity are the usual measures.');
+    }
+    if (r.group === 'utility') {
+        w.push('This is a regulated utility. It borrows to build plant and earns a return the regulator sets, so free cash flow is below zero by design. The free cash flow measures are left out of its grade and its checks.');
     }
     if (CARD_CYCLICAL.test(r.industry || '')) {
         w.push('Profits in this industry rise and fall together with a commodity price or an order cycle. At the top of the cycle every company in the group shows high margins and a low P/E, so ranking well against peers says little about whether the stock is cheap.' + (r.cyc && r.cyc.tip ? ' ' + r.cyc.tip : ''));
     }
     if (/biotechnology/i.test(r.industry || '')) {
-        w.push('Most biotechnology companies have little or no revenue. Margins and P/E mean little here. These companies are priced on what is in development.');
+        w.push('Most biotechnology companies have little or no revenue. Margins and P/E mean little here. These companies are priced on what is in development, which no number on this page measures.');
     }
     if (r.negEq) {
         w.push('Book value is negative, so price to book, return on equity and debt to equity cannot be computed. This comes from years of large buybacks (McDonald\'s, Starbucks) or from accumulated losses. It is not a problem by itself, but those three rows are blank.');
@@ -113,12 +120,14 @@ function showCard(sym) {
     var group = usingSector ? secPeers : indPeers;
     var groupName = usingSector ? (r.sector || 'its sector') : r.industry;
     var fin = cardIsFin(r);
+    var reit = r.group === 'reit';
 
     var rows = '';
     for (var m = 0; m < CARD_METRICS.length; m++) {
         var M = CARD_METRICS[m];
         if (M.head) { rows += '<tr><td colspan="5" class="cardhead">' + M.head + '</td></tr>'; continue; }
         if (M.notFin && fin) continue;
+        if (M.notBank && fin && !reit) continue;
         var sc = M.scale || 1, unit = M.unit || '';
         var show = function (v) { return fmt(v * sc, M.d) + unit; };
         var v = r[M.k];
@@ -163,25 +172,34 @@ function showCard(sym) {
     }
 
     var warn = cardWarnings(r, indPeers, usingSector);
-    var tests = [['Value', r.vTip, r.v], ['Quality', r.qTip, r.q], ['Momentum', r.mTip, r.m], ['Against its industry', r.relTip, r.rel + ' of ' + r.relCov]].map(function (t) {
+    // Grade lines start with the rank (0 to 100). Check lines start with PASS or fail.
+    var lists = r.burning
+        ? [['Checks for a company burning cash: ' + r.chk + ' of ' + r.chkN, r.chkTip], ['Momentum ' + r.m + ' of 3', r.mTip]]
+        : [['Value grade ' + (r.val == null ? '—' : r.val), r.valTip], ['Quality grade ' + (r.qual == null ? '—' : r.qual), r.qualTip],
+           ['Checks ' + r.chk + ' of ' + r.chkN, r.chkTip], ['Momentum ' + r.m + ' of 3', r.mTip]];
+    var tests = lists.map(function (t) {
         var lines = String(t[1] || '').split(String.fromCharCode(10)).filter(Boolean).map(function (ln) {
-            var cls = /^PASS/.test(ln) ? 'good' : /^fail/.test(ln) ? 'bad' : 'mut';
+            var g = parseInt(ln, 10);
+            var cls = /^PASS/.test(ln) ? 'good' : /^fail/.test(ln) ? 'bad' : isNaN(g) ? 'mut' : g >= 67 ? 'good' : g <= 33 ? 'bad' : '';
             return '<div class="' + cls + '">' + esc(ln) + '</div>';
         }).join('');
-        return '<div class="cardtests"><b>' + t[0] + ' ' + t[2] + '</b>' + lines + '</div>';
+        return '<div class="cardtests"><b>' + t[0] + '</b>' + lines + '</div>';
     }).join('');
+    var headline = r.burning
+        ? 'burning cash, ' + (r.runway == null ? 'years left unknown' : r.runway + ' years left')
+        : 'value ' + (r.val == null ? '—' : r.val) + ' · quality ' + (r.qual == null ? '—' : r.qual) + ' · checks ' + r.chk + ' of ' + r.chkN;
     var flags = r.risk && r.risk.all ? String(r.risk.all).split(String.fromCharCode(10)).filter(Boolean) : [];
 
     host.innerHTML = '<div class="cardbox">' +
         '<div class="cardtop"><span><b class="cardsym">' + esc(r.sym) + '</b> ' + esc(r.name || '') +
-        ' <span class="mut">· ' + esc(r.industry || 'no industry label') + ' · ' + esc(r.sector || '') + ' · ' + cap(r.marketCap) + ' · score ' + r.total + ' of 16 · against its industry ' + r.rel + ' of ' + r.relCov + '</span></span>' +
+        ' <span class="mut">· ' + esc(r.industry || 'no industry label') + ' · ' + esc(r.sector || '') + ' · ' + cap(r.marketCap) + ' · ' + headline + '</span></span>' +
         '<button id="cardclose">close</button></div>' +
         '<div class="mut" style="margin:4px 0 6px;">Each number is ranked against <b style="color:var(--ink)">' + group.length + ' companies in ' + esc(groupName) + '</b>. The bar shows where this company sits among them, lowest on the left.</div>' +
         (warn.length ? '<div class="cardwarn"><b>Read these before trusting the ranks</b>' + warn.map(function (x) { return '<div>• ' + esc(x) + '</div>'; }).join('') + '</div>' : '') +
         '<table class="cardtable"><thead><tr><th class="l">Measure</th><th>This company</th><th>Peer median</th><th>Middle half of peers</th><th class="l">Where it stands</th></tr></thead><tbody>' + rows + '</tbody></table>' +
         (flags.length ? '<div class="cardflags"><b>Flagged</b>' + flags.map(function (x) { return '<div>• ' + esc(x) + '</div>'; }).join('') + '</div>' : '') +
         '<div class="cardtestrow">' + tests + '</div>' +
-        '<div class="mut" style="margin-top:6px;font-size:11px;">The industry label comes from Yahoo. A company that does two different things is ranked against only one set of peers. All figures cover the last twelve months and include one-off gains and charges. A rank says how the company compares, not whether the price is right.</div>' +
+        '<div class="mut" style="margin-top:6px;font-size:11px;">The industry label comes from Yahoo. A company that does two different things is ranked against only one set of peers. All figures cover the last twelve months and include one-off gains and charges. A grade is the average of the ranks listed under it, where 50 is the middle of the industry. A rank says how the company compares, not whether the price is right.</div>' +
         '</div>';
     document.getElementById('cardclose').addEventListener('click', function () { host.innerHTML = ''; if (location.hash) history.replaceState(null, '', location.pathname + location.search); });
     host.scrollIntoView({ behavior: 'smooth', block: 'start' });

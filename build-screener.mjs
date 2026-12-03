@@ -1,13 +1,24 @@
-// Builds screener.html from data-screener/ — three factor scores + composite.
-// Grounded in the factor literature (value + quality + momentum combos beat
-// single factors; Piotroski-style quality checks; Greenblatt magic formula):
-//   VALUE (0-7):    EY>=6% · P/B<1.5 · dividend · D/E<1x · ROE>=12% · FCF+ · not diluting
-//   QUALITY (0-6):  ROA>=5% · gross margin>=30% · op margin>=10% ·
-//                   current ratio>=1.2 · earnings growing · revenue growing
+// Builds screener.html from data-screener/.
+//
+// Every company gets two grades from 0 to 100, each the average of its ranks
+// against its own industry (50 = the middle of the industry):
+//   VALUE:    earnings yield · price to book · EV/EBITDA · free cash flow yield
+//   QUALITY:  return on equity · return on assets · operating margin ·
+//             gross margin · debt to equity · current ratio
+// Beside the grades sit five yes-or-no CHECKS that mean the same in any
+// industry: positive free cash flow · dividend plus net buybacks of 2% or
+// more · share count not rising over 5% a year · earnings growing · revenue
+// growing. They are counted, not averaged into the grades.
 //   MOMENTUM (0-3): 52w return >0 · >10% · price within 10% of 52w high
-//   TOTAL = passes. Cov = how many tests had data. "No data" is NOT a fail:
-//   it doesn't score, and thin-coverage rows are greyed and sorted below.
 //   MF# = Greenblatt-style rank (earnings yield + ROA).
+//
+// Some companies are asked different questions:
+//   banks, insurers   no EV/EBITDA, free cash flow yield, gross margin, debt
+//                     to equity or current ratio
+//   REITs             operating cash flow yield in place of earnings yield
+//   regulated utilities   no free cash flow measures
+//   companies burning cash   no grades. Years of cash left and three checks.
+// "No data" is never a fail: the measure is left out of the average.
 // Educational display, not investment advice.
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdirSync } from 'fs';
 import { gzipSync } from 'zlib';
@@ -92,6 +103,29 @@ function ftsFor(sym) {
     if (!existsSync(f)) return null;
     try { return JSON.parse(readFileSync(f, 'utf8')); } catch (_) { return null; }
 }
+
+// Check labels, shared by the page and the monthly snapshot.
+const CHECKS = [
+    'Positive free cash flow',
+    'Dividend plus net buybacks of 2% or more',
+    'Share count not rising over 5% a year',
+    'Earnings growing',
+    'Revenue growing',
+];
+// Asked in place of CHECKS when a company is burning cash.
+const SURVIVAL = [
+    'Cash for 2 or more years at the current burn',
+    'Share count not rising over 5% a year',
+    'Revenue growing',
+];
+const MOMENTUM = ['52w return positive', '52w return > 10%', 'Within 10% of 52w high'];
+// "$1.2 billion", or "EUR 1.2 billion" when the company does not report in dollars.
+const money = (v, ccy) => {
+    if (v == null) return 'an unknown amount';
+    const a = Math.abs(v);
+    const s = a >= 1e12 ? (a / 1e12).toFixed(2) + ' trillion' : a >= 1e9 ? (a / 1e9).toFixed(1) + ' billion' : (a / 1e6).toFixed(0) + ' million';
+    return ((!ccy || ccy === 'USD') ? '$' : ccy + ' ') + s;
+};
 
 const DIR = new URL('./data-screener/', import.meta.url);
 const rows = [];
@@ -193,7 +227,7 @@ for (const f of readdirSync(DIR)) {
                 if (r.shCagr != null && r.shCagr > -15) r.shSrc = 'Yahoo statements, about 4 years (the SEC figure differs)';
                 else { r.shCagr = null; r.shSrc = 'SEC and Yahoo disagree, left blank'; }
             }
-            else { r.shCagr = bb.chgPerYr; r.shSrc = 'SEC filings, fiscal ' + bb.y0 + ' to ' + bb.y1; }
+            else { r.shCagr = bb.chgPerYr; r.shSrc = bb.src || ('SEC filings, fiscal ' + bb.y0 + ' to ' + bb.y1); }
             r.repurchase = bb.repurchase ?? null; r.repYear = bb.repYear ?? null;
         }
         // Payout: dividend yield plus the yearly fall in share count. A dividend
@@ -209,56 +243,224 @@ for (const f of readdirSync(DIR)) {
             : r.netBuyback != null ? (r.netBuyback >= 2 ? true : null)
             : (divKnown && (r.divYield || 0) >= 2 ? true : null);
 
-        // Tri-state tests: [label, true|false|null] — null = no data, not counted.
-        // Banks/insurers/REITs: gross margin, current ratio and D/E are reporting
-        // conventions, not quality signals (Piotroski excluded financials too).
+        // ── which questions this company gets asked ─────────────────────────
+        // Statement figures come in the reporting currency and market value in
+        // the trading currency. A ratio of the two only means something when
+        // the currencies match, and for about 290 foreign companies they do not.
+        const sameCcy = !r.finCcy || !r.ccy || r.finCcy === r.ccy;
+        r.fcfY = (sameCcy && r.fcf != null && r.marketCap > 0) ? +(r.fcf / r.marketCap * 100).toFixed(2) : null;
+        r.ocfY = (sameCcy && r.ocf != null && r.marketCap > 0) ? +(r.ocf / r.marketCap * 100).toFixed(2) : null;
+        const isReit = /REIT/i.test(r.industry || '');
+        // Regulated utilities borrow to build plant and earn a return the
+        // regulator sets, so free cash flow below zero is how the business
+        // works, not a warning: 10 of 79 had it above zero.
+        const isUtil = /^Utilities - (Regulated|Diversified)/i.test(r.industry || '');
+        // Yahoo files exchanges, data vendors and insurance brokers under
+        // Financial Services, but they sell services and do not lend or
+        // underwrite, so they are asked the standard questions.
+        const sellsServices = /^(Financial Data & Stock Exchanges|Insurance Brokers)$/i.test(r.industry || '');
+        r.group = isReit ? 'reit' : (isFin && !sellsServices) ? 'financial' : isUtil ? 'utility' : 'standard';
+        r.loss = !(r.pe > 0) && ((r.margin != null && r.margin < 0) || (r.roe != null && r.roe < 0) || (r.roa != null && r.roa < 0));
+        // Burning cash: the business loses money, running it uses cash, and the
+        // cash on hand would run out within ten years. An operating loss counts
+        // even when a one-off gain turns the bottom line positive (IonQ shows a
+        // P/E of 16 on an operating margin of -306%). With ten years of cash or
+        // more, survival is not the question and the company is graded like
+        // any other. Banks and insurers are left out because their operating
+        // cash flow moves with deposits and claims, not with how the business
+        // is doing.
+        const losingMoney = r.loss || (r.opM != null && r.opM < 0);
+        const usesCash = r.ocf != null ? r.ocf < 0 : (r.fcf != null && r.fcf < 0);
+        const yearsOfCash = (r.ocf < 0 && r.cash != null) ? r.cash / -r.ocf : null;
+        r.burning = losingMoney && usesCash && r.group !== 'financial' && !(yearsOfCash >= 10);
+        r.runway = (r.burning && yearsOfCash != null) ? +yearsOfCash.toFixed(1) : null;
+        if (r.burning) {
+            r.burnTip = 'Loses money and used ' + money(r.ocf ?? r.fcf, r.finCcy) + ' of cash ' + (r.ocf != null ? 'running the business' : '(free cash flow)') + ' over the last twelve months.'
+                + (r.runway != null ? ' Holds ' + money(r.cash, r.finCcy) + ' in cash and short-term investments, which lasts ' + r.runway + ' years at that rate.' : ' Cash on hand is not reported, so the years left cannot be worked out.')
+                + ' No value or quality grade: with no profit and no cash coming in, those measures have nothing to rank. Debt is not counted here.';
+        }
+
+        // Yes-or-no checks: [label, true|false|null, why it is not asked].
+        // These mean the same in any industry, so they are not ranked against
+        // peers. null = no data or not asked, and it counts neither way.
         const T = (has, cond) => has ? cond : null;
-        const vTests = [
-            ['Earnings yield >= 6%', T(r.pe != null, r.pe > 0 && (100 / r.pe) >= 6)],
-            ['P/B < 1.5', T(r.pb != null, r.pb > 0 && r.pb < 1.5)],
-            ['Returns cash: dividend + net buybacks >= 2%', returnsCash],
-            ['Debt/Equity < 1x (positive equity)', isFin ? null : T(r.de != null, r.de >= 0 && r.de < 100)],
-            ['ROE >= 12% (real equity)', T(r.roe != null, r.roe >= 12 && (r.de == null || r.de >= 0))],
-            ['Positive free cash flow', T(r.fcf != null, r.fcf > 0)],
-            ['Not diluting >5%/yr', T(r.shCagr != null, r.shCagr <= 5)],
-        ];
-        const qTests = [
-            ['ROA >= 5%', T(r.roa != null, r.roa >= 5)],
-            ['Gross margin >= 30%', isFin ? null : T(r.grossM != null && r.grossM !== 0 && r.grossM !== 100, r.grossM >= 30)],
-            ['Operating margin >= 10%', T(r.opM != null, r.opM >= 10)],
-            ['Current ratio >= 1.2', isFin ? null : T(r.currentRatio != null, r.currentRatio >= 1.2)],
-            ['Earnings growing', T(r.earnG != null, r.earnG > 0)],
-            ['Revenue growing', T(r.revG != null, r.revG > 0)],
+        const shareCheck = [CHECKS[2], T(r.shCagr != null, r.shCagr <= 5)];
+        const checks = r.burning ? [
+            [SURVIVAL[0], T(r.runway != null, r.runway >= 2)],
+            shareCheck,
+            [SURVIVAL[2], T(r.revG != null, r.revG > 0)],
+        ] : [
+            isUtil ? [CHECKS[0], null, 'not asked of regulated utilities'] : [CHECKS[0], T(r.fcf != null, r.fcf > 0)],
+            [CHECKS[1], returnsCash],
+            shareCheck,
+            [CHECKS[3], T(r.earnG != null, r.earnG > 0)],
+            [CHECKS[4], T(r.revG != null, r.revG > 0)],
         ];
         const nearHigh = r.high52 != null && r.price != null ? r.price >= 0.9 * r.high52 : null;
         const mTests = [
-            ['52w return positive', T(r.w52 != null, r.w52 > 0)],
-            ['52w return > 10%', T(r.w52 != null, r.w52 > 10)],
-            ['Within 10% of 52w high', nearHigh],
+            [MOMENTUM[0], T(r.w52 != null, r.w52 > 0)],
+            [MOMENTUM[1], T(r.w52 != null, r.w52 > 10)],
+            [MOMENTUM[2], nearHigh],
         ];
         const score = (t) => t.filter(x => x[1] === true).length;
         const answerable = (t) => t.filter(x => x[1] !== null).length;
-        const tip = (t) => t.map(x => (x[1] === null ? 'n/a   ' : x[1] ? 'PASS  ' : 'fail  ') + x[0]).join('\n');
-        const v = score(vTests), q = score(qTests), m = score(mTests);
+        const codes = (t) => t.map(x => x[1] === null ? null : x[1] ? 1 : 0);
+        const tip = (t) => t.map(x => (x[1] === null ? 'n/a   ' : x[1] ? 'PASS  ' : 'fail  ') + x[0] + (x[1] === null ? ': ' + (x[2] || 'no data') : '')).join('\n');
         rows.push({
-            ...r, v, q, m,
-            vTip: tip(vTests), qTip: tip(qTests), mTip: tip(mTests),
-            total: v + q + m,
-            cov: answerable(vTests) + answerable(qTests) + answerable(mTests),
-            covOk: (answerable(vTests) + answerable(qTests) + answerable(mTests)) >= 9,
-            isFin,
+            ...r, isFin,
+            chk: score(checks), chkN: answerable(checks), chkFail: answerable(checks) - score(checks),
+            chkTip: tip(checks), chkCodes: codes(checks),
+            m: score(mTests), mTip: tip(mTests), mCodes: codes(mTests),
         });
     } catch (_) {}
 }
 if (warned.length) console.log(`data-quality warnings (${warned.length}): ${warned.slice(0, 12).join(', ')}${warned.length > 12 ? '…' : ''}`);
 if (rows.length < 1000) console.log(`*** WARNING: only ${rows.length} rows — universe may have fallen back to S&P 500. Check data-screener/universe.json and failures.json. ***`);
 
-// Style tags: a P/E-4 deep-value name and a P/E-60 quality compounder are
-// different animals; the tag makes the two populations visibly distinct.
+// ── grades against the industry ────────────────────────────────────────────
+// A fixed cutoff mostly reports which industry a company is in. The median
+// P/E runs from 7 for oil refiners to 43 for chipmakers, so "P/E under 16.7"
+// passed most refiners and failed most chipmakers, and none of 334 banks
+// passed "return on assets of 5%". Each measure below is ranked against the
+// company's own industry instead. A grade is the average of those ranks: 50
+// is the middle of the industry and 100 the best in it.
+//
+// Peers are the industry when at least 8 of its companies report the number,
+// and the sector otherwise. A higher minimum was tried and dropped: at 15, a
+// quarter of the graded companies (railroads, grocers, hotels) were ranked
+// against their whole sector, which brings back the problem the grades are
+// here to remove. At 8, 93% are ranked against their own industry on every
+// measure. A small group is coarse (one place in a group of 8 is 12 points),
+// but a grade averages four to six ranks, so one place moves it 2 or 3 points.
+//
+// Where zero matters the rank has a floor. A company with no earnings scores
+// 0 on earnings yield, and a negative return or margin scores 0 whatever its
+// peers did. 84% of biotechnology companies lose money, and losing less than
+// your peers is not quality.
+//
+// The yes-or-no checks stay out of the grades. Averaged in, they moved banks
+// from none of the top 200 to 30% of it: a check passes about two times in
+// three while a rank averages 50, and banks answer fewer ranked measures.
+//
+// A grade cannot see a whole industry being expensive. The cheapest third of
+// an expensive industry still ranks well, so the page prints the industry's
+// median P/E beside each company's own.
+//
+// Research basis: Asness, Porter and Stevens (2000) found value measures
+// predict returns better against industry peers than as raw numbers.
+const MIN_PEERS = 8;
+const neg = (v) => v != null && v <= 0;
+// get: the number to rank. dir: +1 when higher is better. than: wording for
+// the hover text. skip: groups not asked. only: the one group asked.
+// zero: a reason the company scores 0 without being ranked, or null.
+const VALUE = [
+    { k: 'ey', label: 'Earnings yield', dir: 1, than: 'cheaper than', skip: ['reit'],
+      get: r => r.pe > 0 ? 100 / r.pe : null, zero: r => r.loss ? 'no earnings' : null },
+    { k: 'ocfY', label: 'Operating cash flow yield', dir: 1, than: 'cheaper than', only: 'reit',
+      get: r => r.ocfY, zero: r => neg(r.ocfY) ? 'operations use cash' : null },
+    { k: 'pb', label: 'Price to book', dir: -1, than: 'cheaper than',
+      get: r => r.pb > 0 ? r.pb : null },
+    { k: 'evEbitda', label: 'EV/EBITDA', dir: -1, than: 'cheaper than', skip: ['financial'],
+      get: r => r.evEbitda > 0 ? r.evEbitda : null, zero: r => neg(r.ebitda) ? 'no operating profit before depreciation' : null },
+    { k: 'fcfY', label: 'Free cash flow yield', dir: 1, than: 'cheaper than', skip: ['financial', 'reit', 'utility'],
+      get: r => r.fcfY, zero: r => neg(r.fcfY) ? 'free cash flow is negative' : null },
+];
+// Return on equity means nothing when equity is negative, so it is not asked then.
+const negEquity = (r) => r.de != null && r.de < 0;
+const QUALITY = [
+    { k: 'roe', label: 'Return on equity', dir: 1, than: 'better than',
+      get: r => negEquity(r) ? null : r.roe, zero: r => (!negEquity(r) && neg(r.roe)) ? 'negative' : null },
+    { k: 'roa', label: 'Return on assets', dir: 1, than: 'better than',
+      get: r => r.roa, zero: r => neg(r.roa) ? 'negative' : null },
+    { k: 'opM', label: 'Operating margin', dir: 1, than: 'better than',
+      get: r => r.opM, zero: r => neg(r.opM) ? 'negative' : null },
+    { k: 'grossM', label: 'Gross margin', dir: 1, than: 'better than', skip: ['financial', 'reit'],
+      get: r => (r.grossM == null || r.grossM === 0 || r.grossM === 100) ? null : r.grossM },
+    { k: 'de', label: 'Debt to equity', dir: -1, than: 'less debt than', skip: ['financial', 'reit'],
+      get: r => (r.de != null && r.de >= 0) ? r.de : null },
+    { k: 'cr', label: 'Current ratio', dir: 1, than: 'better than', skip: ['financial', 'reit'],
+      get: r => r.currentRatio },
+];
+const askedOf = (m, r) => (m.only ? m.only === r.group : true) && !(m.skip || []).includes(r.group);
+{
+    const cache = new Map();
+    // Sorted values of one measure across the companies in an industry or sector that are asked it.
+    const peerVals = (kind, name, m) => {
+        const key = kind + '|' + name + '|' + m.k;
+        if (!cache.has(key)) {
+            const out = [];
+            for (const p of rows) {
+                if (p[kind] !== name || !askedOf(m, p)) continue;
+                const v = m.get(p);
+                if (v != null && isFinite(v)) out.push(v);
+            }
+            out.sort((a, b) => a - b);
+            cache.set(key, out);
+        }
+        return cache.get(key);
+    };
+    const peersFor = (r, m) => {
+        let vals = r.industry ? peerVals('industry', r.industry, m) : [], where = 'industry';
+        if (vals.length < MIN_PEERS) { vals = r.sector ? peerVals('sector', r.sector, m) : []; where = 'sector'; }
+        return vals.length < MIN_PEERS ? null : { vals, where };
+    };
+    // Share of peers with a lower value. Ties count as half.
+    const pctOf = (sorted, v) => {
+        let below = 0, same = 0;
+        for (const x of sorted) { if (x < v) below++; else if (x === v) same++; else break; }
+        return (below + same / 2) / sorted.length * 100;
+    };
+    // One grade: the average rank over the measures that could be answered.
+    // ranks follows the order of the list, with null where a measure was not
+    // asked or had no data.
+    const grade = (r, list) => {
+        let sum = 0, n = 0;
+        const tip = [], ranks = [];
+        for (const m of list) {
+            if (!askedOf(m, r)) { ranks.push(null); continue; }
+            const why = m.zero ? m.zero(r) : null;
+            if (why) { n++; ranks.push(0); tip.push('  0  ' + m.label + ': ' + why); continue; }
+            const v = m.get(r);
+            if (v == null || !isFinite(v)) { ranks.push(null); tip.push('n/a  ' + m.label + ': no data'); continue; }
+            const peers = peersFor(r, m);
+            if (!peers) { ranks.push(null); tip.push('n/a  ' + m.label + ': too few peers'); continue; }
+            const raw = pctOf(peers.vals, v);
+            const g = Math.round(m.dir > 0 ? raw : 100 - raw);
+            n++; sum += g; ranks.push(g);
+            tip.push(String(g).padStart(3) + '  ' + m.label + ': ' + m.than + ' ' + g + '% of ' + peers.vals.length + ' in its ' + peers.where);
+        }
+        return { grade: n >= 2 ? Math.round(sum / n) : null, ranks, tip: tip.join('\n') };
+    };
+    for (const r of rows) {
+        // The industry's median P/E, printed beside the company's own.
+        const pePeers = askedOf(VALUE[0], r) ? peersFor(r, VALUE[0]) : null;
+        if (pePeers) {
+            const medianYield = pePeers.vals[Math.floor(pePeers.vals.length / 2)];
+            r.pePeer = 'Median P/E in ' + (pePeers.where === 'industry' ? r.industry : 'the ' + r.sector + ' sector') + ': ' + (100 / medianYield).toFixed(1) + ', across ' + pePeers.vals.length + ' profitable companies';
+        }
+        if (r.burning) {
+            r.val = r.qual = r.avg = null; r.valTip = r.qualTip = '';
+            r.valRanks = VALUE.map(() => null); r.qualRanks = QUALITY.map(() => null);
+            r.tier = 1;
+            continue;
+        }
+        const v = grade(r, VALUE), q = grade(r, QUALITY);
+        r.val = v.grade; r.valTip = v.tip; r.valRanks = v.ranks;
+        r.qual = q.grade; r.qualTip = q.tip; r.qualRanks = q.ranks;
+        r.avg = (r.val != null && r.qual != null) ? Math.round((r.val + r.qual) / 2) : null;
+        // Tier 2: both grades and at least two checks answered. Tier 1: burning
+        // cash, shown with years of cash left. Tier 0: too little data to grade.
+        r.tier = (r.avg != null && r.chkN >= 2) ? 2 : 0;
+    }
+}
+
+// Style tags. DEEP VALUE needs both readings: cheap in plain terms (P/E under
+// 12, price to book under 1.5) and cheap for its own industry. A P/E of 9 in
+// an industry where the typical P/E is 7 does not earn the tag.
 for (const r of rows) {
-    r.style = (r.v >= 5 && r.pe > 0 && r.pe < 12 && r.pb != null && r.pb < 1.5) ? 'DEEP VALUE'
-        : (r.q >= 5 && r.m >= 2 && r.roe >= 15 && (r.pe == null || r.pe >= 15)) ? 'COMPOUNDER'
-        : (r.q >= 4 && r.peg != null && r.peg > 0 && r.peg < 1.5) ? 'GARP'
+    r.style = (r.val >= 67 && r.pe > 0 && r.pe < 12 && r.pb != null && r.pb < 1.5) ? 'DEEP VALUE'
+        : (r.qual >= 80 && r.m >= 2 && r.val != null && r.val < 50) ? 'COMPOUNDER'
+        : (r.qual >= 60 && r.peg != null && r.peg > 0 && r.peg < 1.5) ? 'GARP'
         : '';
 }
 
@@ -271,9 +473,9 @@ const roaRank = new Map(byRoa.map((r, i) => [r.sym, i + 1]));
 mfEligible.sort((a, b) => (eyRank.get(a.sym) + roaRank.get(a.sym)) - (eyRank.get(b.sym) + roaRank.get(b.sym)) || a.pe - b.pe);
 mfEligible.forEach((r, i) => r.mf = i + 1);
 
-// Default order: full-coverage rows first, then Total, then size — a sparse
-// 6-of-8 must never outrank a solid 11-of-15.
-rows.sort((a, b) => (b.covOk - a.covOk) || (b.total - a.total) || ((b.marketCap || 0) - (a.marketCap || 0)));
+// Default order: graded companies by the average of the two grades, then the
+// cash-burning companies by years of cash left, then rows too thin to grade.
+rows.sort((a, b) => (b.tier - a.tier) || ((b.avg ?? -1) - (a.avg ?? -1)) || ((b.runway ?? -1) - (a.runway ?? -1)) || ((b.marketCap || 0) - (a.marketCap || 0)));
 const sectors = [...new Set(rows.map(r => r.sector).filter(Boolean))].sort();
 const asOf = new Date().toISOString().slice(0, 16).replace('T', ' ');
 const capBucket = (c) => c == null ? '' : c >= 200e9 ? 'Mega' : c >= 10e9 ? 'Large' : c >= 2e9 ? 'Mid' : c >= 300e6 ? 'Small' : 'Micro';
@@ -281,7 +483,7 @@ rows.forEach(r => r.bucket = capBucket(r.marketCap));
 
 // Concentration: when several top names share one industry, the list is
 // showing one bet several times, not several ideas.
-const topSlice = rows.filter(r => r.covOk && r.total >= 10).slice(0, 50);
+const topSlice = rows.filter(r => r.tier === 2 && r.chkFail <= 1).slice(0, 50);
 const byInd = new Map();
 for (const r of topSlice) {
     if (!r.industry) continue;
@@ -327,6 +529,8 @@ function riskOf(r) {
     else if (r.cyc?.flag === 'EPS↓' || r.cyc2?.flag === 'EPS↓') flags.push(['sev', 'earnings set to fall']);
     if (r.shCagr != null && r.shCagr >= 5) flags.push(['sev', `share count +${r.shCagr}%/yr (new stock, a stock-paid acquisition, or a recent IPO)`]);
     if (r.accrual) flags.push(['sev', 'profit not cash-backed']);
+    if (r.burning && r.runway != null && r.runway < 1) flags.push(['sev', `under a year of cash left at the current burn (${r.runway} years)`]);
+    else if (r.burning) flags.push(['warn', r.runway != null ? `burning cash: ${r.runway} years left at the current burn` : 'burning cash, cash on hand not reported']);
     if (r.cyc?.flag === 'PEAK?') flags.push(['warn', 'commodity at a peak']);
     if (r.shortPct != null && r.shortPct >= 15) flags.push(['warn', `${r.shortPct.toFixed(0)}% shorted`]);
     if (r.de != null && r.de >= 200) flags.push(['warn', `debt ${(r.de / 100).toFixed(1)}x equity`]);
@@ -354,87 +558,9 @@ rows.forEach(r => { r.risk = riskOf(r); });
     for (const r of rows) r.secMargin = med[r.sector] ?? null;
 }
 
-// ── industry-relative score ────────────────────────────────────────────────
-// The absolute tests pass at very different rates by sector. P/B under 1.5
-// passes for 62% of financial companies and 22% of technology companies, and
-// Energy is 5% of the universe but 20% of the top 200 by Total. Part of Total
-// measures which industry a company is in.
-//
-// Rel asks about the same 16 things a different way: does the company rank in
-// the better third of its own industry? Both scores stay on the page, because
-// each sees something the other cannot. An entire industry can be expensive,
-// and only the absolute score notices. A good company in a low-margin
-// industry never passes the absolute margin tests, and only Rel notices.
-//
-// Peers are the company's industry when at least 8 of them report the number,
-// and its sector otherwise. Research basis: Asness, Porter and Stevens (2000)
-// found value and momentum predict returns better measured against industry
-// peers than as raw numbers.
-{
-    const fin = (r) => /financial services/i.test(r.sector || '') || /REIT/i.test(r.industry || '');
-    // [label, value, +1 if higher is better or -1 if lower is, skip for financials, rank needed to pass]
-    const REL = [
-        ['Earnings yield', r => r.pe > 0 ? 100 / r.pe : null, 1, false, 66.7],
-        ['Price to book', r => r.pb > 0 ? r.pb : null, -1, false, 66.7],
-        ['Payout', r => r.payout, 1, false, 66.7],
-        ['Debt to equity', r => (r.de != null && r.de >= 0) ? r.de : null, -1, true, 66.7],
-        ['Return on equity', r => r.roe, 1, false, 66.7],
-        ['Free cash flow yield', r => (r.fcf != null && r.marketCap > 0) ? r.fcf / r.marketCap * 100 : null, 1, false, 66.7],
-        ['Share count change', r => r.shCagr, -1, false, 66.7],
-        ['Return on assets', r => r.roa, 1, false, 66.7],
-        ['Gross margin', r => (r.grossM == null || r.grossM === 0 || r.grossM === 100) ? null : r.grossM, 1, true, 66.7],
-        ['Operating margin', r => r.opM, 1, false, 66.7],
-        ['Current ratio', r => r.currentRatio, 1, true, 66.7],
-        ['Earnings growth', r => r.earnG, 1, false, 66.7],
-        ['Revenue growth', r => r.revG, 1, false, 66.7],
-        ['52-week return (top half)', r => r.w52, 1, false, 50],
-        ['52-week return (top third)', r => r.w52, 1, false, 66.7],
-        ['Closeness to 52-week high', r => (r.price > 0 && r.high52 > 0) ? r.price / r.high52 * 100 : null, 1, false, 66.7],
-    ];
-    const MIN_PEERS = 8;
-    const cache = new Map();
-    const peerVals = (kind, name, i) => {
-        const key = kind + '|' + name + '|' + i;
-        if (!cache.has(key)) {
-            const out = [];
-            for (const p of rows) {
-                if (p[kind] !== name) continue;
-                if (REL[i][3] && fin(p)) continue;
-                const v = REL[i][1](p);
-                if (v != null && isFinite(v)) out.push(v);
-            }
-            out.sort((a, b) => a - b);
-            cache.set(key, out);
-        }
-        return cache.get(key);
-    };
-    // Share of peers with a lower value. Ties count as half.
-    const pctOf = (sorted, v) => {
-        let below = 0, same = 0;
-        for (const x of sorted) { if (x < v) below++; else if (x === v) same++; else break; }
-        return (below + same / 2) / sorted.length * 100;
-    };
-    for (const r of rows) {
-        let pass = 0, cov = 0;
-        const tip = [];
-        REL.forEach(([label, get, dir, notFin, mark], i) => {
-            if (notFin && fin(r)) { tip.push('n/a   ' + label + ': not asked of financial companies'); return; }
-            const v = get(r);
-            if (v == null || !isFinite(v)) { tip.push('n/a   ' + label + ': no data'); return; }
-            let peers = r.industry ? peerVals('industry', r.industry, i) : [], where = 'industry';
-            if (peers.length < MIN_PEERS) { peers = r.sector ? peerVals('sector', r.sector, i) : []; where = 'sector'; }
-            if (peers.length < MIN_PEERS) { tip.push('n/a   ' + label + ': too few peers'); return; }
-            const raw = pctOf(peers, v);
-            const good = dir > 0 ? raw : 100 - raw;
-            const ok = good >= mark;
-            cov++; if (ok) pass++;
-            tip.push((ok ? 'PASS  ' : 'fail  ') + label + ': better than ' + Math.round(good) + '% of ' + peers.length + ' in its ' + where);
-        });
-        r.rel = pass; r.relCov = cov; r.relOk = cov >= 9; r.relTip = tip.join('\n');
-    }
-}
-
 // ── tonight's reading list ──────────────────────────────────────────────────
+// Average grade a company needs to make the list.
+const READ_MIN = 75;
 // The point of a screener is to turn 4,300 companies into a handful worth
 // reading about. One name per distinct bet, best-scoring, clean risk first —
 // so the top of the page answers "what should I look at?" without scanning.
@@ -449,7 +575,7 @@ const themeOf = (r) => {
     if (/reit|real estate/i.test(i)) return 'Real estate';
     return r.industry || 'Other';
 };
-const pool = rows.filter(r => r.covOk && r.total >= 13 && r.note?.verdict !== 'avoid');
+const pool = rows.filter(r => r.tier === 2 && r.avg >= READ_MIN && r.chkFail <= 1 && r.note?.verdict !== 'avoid');
 const seenTheme = new Map();
 for (const r of pool) {
     const t = themeOf(r);
@@ -463,7 +589,7 @@ const readingList = [...seenTheme.entries()]
         const pick = (clean.length ? clean : list)[0];
         return { theme, pick, alts: list.length - 1 };
     })
-    .sort((a, b) => (a.pick.risk.tone === 'bad') - (b.pick.risk.tone === 'bad') || b.pick.total - a.pick.total)
+    .sort((a, b) => (a.pick.risk.tone === 'bad') - (b.pick.risk.tone === 'bad') || b.pick.avg - a.pick.avg)
     .slice(0, 8);
 
 // Merge news scores if fetch-news.mjs has run
@@ -475,21 +601,22 @@ const slim = rows.map(r => ({
     sym: r.sym, name: r.name, sector: r.sector, industry: r.industry, bucket: r.bucket,
     opM: r.opM ?? null, grossM: (r.grossM === 0 || r.grossM === 100) ? null : (r.grossM ?? null),
     roa: r.roa ?? null, revG: r.revG ?? null, ps: r.ps ?? null,
-    fcfY: (r.fcf != null && r.marketCap > 0) ? +(r.fcf / r.marketCap * 100).toFixed(1) : null,
+    fcfY: r.fcfY, ocfY: r.ocfY,
     negEq: r.bvps != null && r.bvps < 0,
-    price: r.price, marketCap: r.marketCap, pe: r.pe, fwdPe: r.fwdPe, pb: r.pb,
+    price: r.price, marketCap: r.marketCap, pe: r.pe, fwdPe: r.fwdPe, pb: r.pb, pePeer: r.pePeer ?? '',
     margin: r.margin ?? null, secMargin: r.secMargin ?? null,
     divYield: r.divYield, roe: r.roe, de: r.de, evEbitda: r.evEbitda, peg: r.peg,
     w52: r.w52, shortPct: r.shortPct, beta: r.beta,
-    v: r.v, q: r.q, m: r.m, total: r.total, cov: r.cov, covOk: r.covOk, mf: r.mf ?? null,
-    rel: r.rel, relCov: r.relCov, relOk: r.relOk, relTip: r.relTip,
+    val: r.val, qual: r.qual, avg: r.avg, tier: r.tier, group: r.group,
+    chk: r.chk, chkN: r.chkN, chkFail: r.chkFail, m: r.m, mf: r.mf ?? null,
+    valTip: r.valTip, qualTip: r.qualTip, chkTip: r.chkTip, mTip: r.mTip,
+    burning: r.burning, runway: r.runway, burnTip: r.burnTip ?? '',
     fxSuspect: r.fxSuspect ?? false, paysDiv: r.paysDiv ?? false, risk: r.risk,
     style: r.style,
     shCagr: r.shCagr, accrual: r.accrual,
     payout: r.payout ?? null, netBuyback: r.netBuyback ?? null, shSrc: r.shSrc ?? '',
     repurchase: r.repurchase ?? null, repYear: r.repYear ?? null,
     insBuys: r.insBuys ?? null, insSells: r.insSells ?? null, insNetPct: r.insNetPct ?? null,
-    vTip: r.vTip, qTip: r.qTip, mTip: r.mTip,
     news: r.news ?? null, newsTip: r.newsTip ?? '',
     cyc: r.cyc, cyc2: r.cyc2,
     cluster: r.cluster,
@@ -540,16 +667,16 @@ footer { color:var(--muted); margin-top:18px; font-size:11px; line-height:1.6; b
 .count { color:var(--muted); margin-left:auto; }
 </style></head><body><div class="wrap">
 <h1>VALUE SCREENER <span style="color:var(--muted)">— real world</span></h1>
-<div class="sub">${rows.length.toLocaleString()} US common stocks (mega → micro cap) · Value + Quality + Momentum scores · data ${asOf} UTC · <a href="dashboard.html" style="color:var(--accent)">economics monitor →</a></div>
+<div class="sub">${rows.length.toLocaleString()} US common stocks (mega → micro cap) · value and quality graded against each company's own industry · data ${asOf} UTC · <a href="dashboard.html" style="color:var(--accent)">economics monitor →</a></div>
 ${clusterBanner ? `<div class="banner"><b style="color:var(--bad)">ONE BET, SEVERAL TICKERS:</b> ${clusterBanner}. Names in one industry rise and fall together — treat each group as a single idea, not independent picks.</div>` : ''}
 ${readingList.length ? `<div style="background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin-bottom:10px;">
-<div style="color:var(--accent);font-weight:700;margin-bottom:5px;">START HERE — one name per distinct bet, highest scoring, cleanest first</div>
+<div style="color:var(--accent);font-weight:700;margin-bottom:5px;">START HERE — one name per distinct bet, highest average grade, cleanest first</div>
 <table style="font-size:12px;"><tbody>
 ${readingList.map(({ theme, pick, alts }) => `<tr>
   <td data-sym="${pick.sym}" title="Click for the one-page view" style="text-align:left;color:var(--accent);font-weight:700;width:60px;cursor:pointer;">${pick.sym}</td>
   <td style="text-align:left;color:var(--muted);width:170px;">${theme}${alts ? ` <span style="color:var(--line);">+${alts} alike</span>` : ''}</td>
   <td style="text-align:left;width:90px;">${pick.style ? `<span class="styletag" style="color:${pick.style === 'DEEP VALUE' ? '#4489c8' : pick.style === 'COMPOUNDER' ? '#4aa869' : '#bd8a1e'}">${pick.style}</span>` : ''}</td>
-  <td style="text-align:left;width:80px;color:var(--muted);">T${pick.total} · P/E ${pick.pe == null ? '—' : pick.pe.toFixed(1)}</td>
+  <td style="text-align:left;width:130px;color:var(--muted);" title="Value grade and Quality grade, each 0 to 100 against its own industry">V${pick.val} Q${pick.qual} · P/E ${pick.pe == null ? '—' : pick.pe.toFixed(1)}</td>
   <td style="text-align:left;color:var(--${pick.risk.tone === 'bad' ? 'bad' : pick.risk.tone === 'warn' ? 'accent' : pick.risk.tone === 'good' ? 'good' : 'muted'});">${pick.risk.text}</td>
 </tr>`).join('')}
 </tbody></table>
@@ -561,86 +688,103 @@ ${readingList.map(({ theme, pick, alts }) => `<tr>
   <select id="sector"><option value="">All sectors</option>${sectors.map(s => `<option>${s}</option>`).join('')}</select>
   <select id="bucket"><option value="">All caps</option><option>Mega</option><option>Large</option><option>Mid</option><option>Small</option><option>Micro</option></select>
   <select id="style"><option value="">All styles</option><option>DEEP VALUE</option><option>COMPOUNDER</option><option>GARP</option></select>
-  <select id="minTotal"><option value="0">Total ≥ 0</option><option value="8">Total ≥ 8</option><option value="10" selected>Total ≥ 10</option><option value="12">Total ≥ 12</option></select>
+  <select id="show" title="Avg is the average of the Value and Quality grades. 50 is the middle of an industry."><option value="60" selected>Avg ≥ 60</option><option value="50">Avg ≥ 50</option><option value="70">Avg ≥ 70</option><option value="80">Avg ≥ 80</option><option value="graded">All graded</option><option value="burning">Burning cash</option><option value="all">Everything</option></select>
+  <select id="checks" title="How many of the yes-or-no checks a company may fail and still be listed."><option value="9">Any checks</option><option value="1" selected>At most one check failed</option><option value="0">No check failed</option></select>
   <span class="count" id="count"></span>
 </div>
 <div style="overflow-x:auto;">
 <table><thead><tr>
   <th data-k="sym">Ticker</th><th data-k="name">Name</th><th data-k="sector">Sector</th><th data-k="bucket">Cap</th>
-  <th data-k="style" title="DEEP VALUE = genuinely cheap on earnings and book. COMPOUNDER = high-quality with momentum, NOT cheap. GARP = growth at a reasonable price. A cheap tanker and an expensive chipmaker should not compete on one number.">Style</th>
-  <th data-k="v" title="Value 0-7: earnings yield, P/B, payout (dividend + net buybacks), D/E, ROE, FCF, not diluting">V</th>
-  <th data-k="q" title="Quality 0-6: ROA, gross margin, op margin, current ratio, earnings growth, revenue growth. Gross margin / current ratio / D/E not asked of financials.">Q</th>
+  <th data-k="style" title="DEEP VALUE = cheap in plain terms (P/E under 12, price to book under 1.5) and cheap for its own industry. COMPOUNDER = high quality for its industry with momentum, NOT cheap. GARP = growth at a reasonable price. A cheap tanker and an expensive chipmaker should not compete on one number.">Style</th>
+  <th data-k="val" title="Value grade, 0 to 100: the average of the company's ranks inside its own industry on earnings yield, price to book, EV/EBITDA and free cash flow yield. 50 is the middle of the industry. A company with no earnings scores 0 on earnings yield. Banks and insurers are ranked on earnings yield and price to book only. REITs use operating cash flow in place of earnings. Hover a cell for each rank.">Value</th>
+  <th data-k="qual" title="Quality grade, 0 to 100: the average of the company's ranks inside its own industry on return on equity, return on assets, operating margin, gross margin, debt to equity and current ratio. A negative return or margin scores 0. Banks, insurers and REITs are ranked on the two returns and operating margin only. Hover a cell for each rank.">Quality</th>
+  <th data-k="avg" title="The average of the Value and Quality grades. The table starts sorted on it.">Avg</th>
+  <th data-k="chkFail" title="Yes-or-no checks passed, out of those that could be answered: positive free cash flow, dividend plus net buybacks of 2% or more, share count not rising over 5% a year, earnings growing, revenue growing. They mean the same in any industry, so they are counted and not ranked. Companies burning cash get three different checks. Hover a cell for the list. Click to sort by fewest failed.">Checks</th>
   <th data-k="m" title="Momentum 0-3: 52w return >0, >10%, near 52w high">M</th>
-  <th data-k="total" title="Passes across all tests (max 16). These are fixed cutoffs, the same for every company.">Total</th>
-  <th data-k="rel" title="The same 16 measures, asked a different way: does the company rank in the better third of its own industry? Total favours industries that pass fixed cutoffs easily (banks, energy). Rel does not. Hover a cell for each rank. Grey = fewer than 9 measures could be ranked.">Rel</th>
-  <th data-k="marketCap">Mkt Cap</th><th data-k="pe">P/E</th><th data-k="fwdPe" title="Price divided by FORECAST earnings for next year">fP/E</th>
+  <th data-k="marketCap">Mkt Cap</th><th data-k="pe" title="Hover a cell for the median P/E of the company's industry. A grade ranks a company against its industry, so it cannot tell you when the whole industry is expensive.">P/E</th><th data-k="fwdPe" title="Price divided by FORECAST earnings for next year">fP/E</th>
   <th data-k="evEbitda">EV/EBITDA</th><th data-k="pb">P/B</th><th data-k="divYield">Div</th>
-  <th data-k="payout" title="Dividend yield plus net buybacks, where net buybacks is the yearly fall in share count. Green at 2% or more. Red when the share count grows faster than the dividend pays. Muted = dividend only, no share history. Hover for the parts.">Payout</th>
+  <th data-k="netBuyback" title="Net buybacks per year: how fast the share count is falling. +3% means the company retired 3% of its shares a year, after counting the shares it handed to employees. Green at 1% or more. A negative number means the count is growing (red past -5%): new stock, an acquisition paid in shares, or a recent IPO. Hover a cell for the source and the dollars spent.">Net buybacks</th>
+  <th data-k="payout" title="Dividend yield plus net buybacks. Green at 2% or more. Red when the share count grows faster than the dividend pays. Muted = dividend only, no share history. Hover for the parts.">Div + buybacks</th>
   <th data-k="de" title="Debt to equity. Green under 0.5x, red above 2x.">D/E</th>
   <th data-k="margin" title="Net profit margin, coloured against the SECTOR MEDIAN — green if above it, red if below. Hover shows the sector's median, because 8% is terrible for a bank and heroic for a grocer.">NetM vs sector</th>
   <th data-k="roe">ROE</th><th data-k="w52">52w</th>
   <th title="Everything flagged on this row, compressed. Red = something serious, amber = worth knowing, green tick = nothing flagged. HOVER for the full plain-language list — the text lives in the tooltip now instead of eating the table.">⚑</th>
   <th title="Cycle context. PEAK?/TROUGH = commodity percentile for Energy/Materials. EPS↓ = analysts expect a big earnings drop — the low P/E is peak-cycle, not cheapness. ACCR = profit not backed by operating cash.">Cycle</th>
   <th data-k="insNetPct" title="Insider net buying, last 6 months. Insider BUYING has real predictive power; selling mostly doesn't.">Ins</th>
-  <th data-k="news" title="Crude keyword score of recent headlines (recency-weighted). Top composite scorers only. Hover reads the actual headlines.">News</th>
-  <th data-k="shCagr" title="Share count change per year. Negative (green) = net buybacks. Above +5%/yr (red) = the count is growing: new stock, an acquisition paid in shares, or a recent IPO. Hover a cell for its source.">ΔSh/yr</th>
+  <th data-k="news" title="Crude keyword score of recent headlines (recency-weighted). Top-ranked companies only. Hover reads the actual headlines.">News</th>
   <th data-k="shortPct" title="Short interest as % of float">Short%</th>
   <th data-k="mf" title="Greenblatt-style rank: cheapest earnings yield + best ROA. 1 = best in universe.">MF#</th>
-  <th data-k="cov" title="How many of the 16 tests had data. Rows with fewer than 9 answerable are greyed and sorted below.">Cov</th>
   <th data-k="peg">PEG</th><th data-k="beta">Beta</th>
 </tr></thead><tbody id="tb"></tbody></table>
 </div>
 <footer>
-Scores: <b>V</b>alue 0-7 (earnings yield ≥6%, P/B&lt;1.5, returns cash (dividend yield plus net buybacks of 2% or more), debt/equity&lt;1× with positive equity, ROE≥12%, positive free cash flow, not diluting &gt;5%/yr) ·
-<b>Q</b>uality 0-6 (ROA≥5%, gross margin≥30%, op margin≥10%, current ratio≥1.2, earnings &amp; revenue growing — margin/liquidity/leverage tests are not asked of banks, insurers or REITs, where they are reporting conventions rather than quality signals) ·
+<b>Value</b> and <b>Quality</b> are grades from 0 to 100. Each is the average of the company's ranks inside its own industry: 50 is the middle of the industry and 100 the best in it. Peers are the industry when at least ${MIN_PEERS} of its companies report the number, and the sector otherwise.
+Value ranks earnings yield, price to book, EV/EBITDA and free cash flow yield. Quality ranks return on equity, return on assets, operating margin, gross margin, debt to equity and current ratio.
+A company with no earnings scores 0 on earnings yield, and a negative return or margin scores 0 whatever its peers did. A measure with no data is left out of the average.<br>
+Some companies are asked different questions. Banks and insurers skip EV/EBITDA, free cash flow yield, gross margin, debt to equity and current ratio, which do not mean there what they mean elsewhere. REITs use operating cash flow in place of earnings, because depreciation on buildings makes reported profit too low. Regulated utilities skip the free cash flow measures, because they borrow to build plant by design.<br>
+<b>Checks</b> are yes-or-no facts that mean the same in any industry: positive free cash flow · dividend plus net buybacks of 2% or more · share count not rising over 5% a year · earnings growing · revenue growing. They are counted beside the grades and not averaged into them.<br>
+<b>Burning cash</b>: a company with no profit whose operations use cash gets no grades. Its row shows how many years the cash on hand lasts at the current burn, and three checks: two or more years of cash, share count not rising over 5% a year, revenue growing. That says whether the company can keep going, not whether it is cheap.<br>
 <b>M</b>omentum 0-3 (52w return &gt;0 / &gt;10% / within 10% of high) · MF# = Greenblatt-style cheap+good rank.
-"No data" no longer counts as a failed test: Cov shows how many tests were answerable, and thin-data rows (Cov &lt; 9) are greyed and sorted below full-coverage rows.
-Share-count change (ΔSh/yr, and the buyback half of Payout) comes from SEC filings over two fiscal years for most US companies, with Yahoo statements as the fallback for foreign filers. The ACCR flag comes from annual statements, fetched for top candidates only.
-Factor research finds combined value+quality+momentum portfolios historically beat single-factor picks — that's what Total approximates.
-<b>Rel</b> counts how many of the same 16 measures put the company in the better third of its own industry (its sector when the industry has fewer than 8 companies). Total uses fixed cutoffs, so it favours industries that clear them easily. Rel does not, but it cannot tell you when a whole industry is expensive. Read both.
-A high score is a research candidate, not a recommendation: always ask WHY it's cheap. Educational tool; not investment advice.
+A grade cannot tell you when a whole industry is expensive: the cheapest third of an expensive industry still ranks well. Hover a P/E for the industry's median.<br>
+Share-count change (Net buybacks, and the buyback half of Div + buybacks) comes from SEC filings for US companies and most foreign ones, with Yahoo statements as the fallback. The ACCR flag comes from annual statements, fetched for top-ranked companies only.
+Rows with too little data to grade are greyed and sorted last.
+A high grade is a research candidate, not a recommendation: always ask WHY it's cheap. Educational tool; not investment advice.
 </footer>
 </div>
 <script>
 const DATA = ${JSON.stringify(slim).replace(/</g, '\\u003c')};
-let sortK = 'total', sortDir = -1;
+let sortK = 'avg', sortDir = -1;
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const fmt = (v, d=1) => v == null || !isFinite(v) ? '—' : (+v).toLocaleString('en-US', {maximumFractionDigits:d, minimumFractionDigits:0});
 const cap = (v) => v == null ? '—' : v >= 1e12 ? (v/1e12).toFixed(2)+'T' : v >= 1e9 ? (v/1e9).toFixed(1)+'B' : (v/1e6).toFixed(0)+'M';
+// Grade colour: green in the best third of the industry, red in the worst third.
+const gcol = (g) => g == null ? 'var(--muted)' : g >= 67 ? 'var(--good)' : g <= 33 ? 'var(--bad)' : 'var(--ink)';
 function render() {
   const q = document.getElementById('q').value.toLowerCase();
   const sec = document.getElementById('sector').value;
   const bk = document.getElementById('bucket').value;
   const st = document.getElementById('style').value;
-  const min = +document.getElementById('minTotal').value;
-  let rows = DATA.filter(r => r.total >= min && (!sec || r.sector === sec) && (!bk || r.bucket === bk) && (!st || r.style === st) &&
+  const show = document.getElementById('show').value;
+  const maxFail = +document.getElementById('checks').value;
+  let rows = DATA.filter(r => (!sec || r.sector === sec) && (!bk || r.bucket === bk) && (!st || r.style === st) &&
     (!q || r.sym.toLowerCase().includes(q) || (r.name||'').toLowerCase().includes(q)));
+  // A search lists every match. The grade and check filters apply to the unsearched table only.
+  if (!q) rows = rows.filter(r => {
+    if (show === 'all') return true;
+    if (show === 'burning') return r.burning;
+    if (r.tier !== 2 || r.chkFail > maxFail) return false;
+    return show === 'graded' || r.avg >= +show;
+  });
   rows.sort((a,b) => {
-    if (sortK === 'total') return sortDir * ((a.covOk - b.covOk) || (a.total - b.total) || ((a.marketCap??0) - (b.marketCap??0)));
-    if (sortK === 'rel') return sortDir * ((a.relOk - b.relOk) || (a.rel - b.rel) || (a.total - b.total) || ((a.marketCap??0) - (b.marketCap??0)));
+    if (sortK === 'avg') return sortDir * ((a.tier - b.tier) || ((a.avg ?? -1) - (b.avg ?? -1)) || ((a.runway ?? -1) - (b.runway ?? -1)) || ((a.marketCap??0) - (b.marketCap??0)));
     const av = a[sortK], bv = b[sortK];
+    if ((av == null) !== (bv == null)) return av == null ? 1 : -1;      // blanks last in either direction
     if (typeof av === 'string' || typeof bv === 'string') return sortDir * String(av??'').localeCompare(String(bv??''));
-    return sortDir * (((av==null)-(bv==null)) || (av??0) - (bv??0));
+    return (sortDir * ((av??0) - (bv??0))) || ((b.marketCap??0) - (a.marketCap??0));
   });
   document.getElementById('count').textContent = rows.length.toLocaleString() + ' companies';
-  document.getElementById('tb').innerHTML = rows.slice(0, 800).map(r => '<tr' + (r.covOk ? '' : ' class="thin" title="Fewer than 9 of 16 tests had data — the score is not comparable with full-coverage rows"') + '>' +
+  document.getElementById('tb').innerHTML = rows.slice(0, 800).map(r => '<tr' + (r.tier === 0 ? ' class="thin" title="Too little data to grade this company"' : '') + '>' +
     '<td data-sym="' + esc(r.sym) + '" title="Click for the one-page view" style="color:var(--accent);font-weight:700;cursor:pointer">' + esc(r.sym) +
-    (r.cluster ? '<span class="clusterchip" title="One of ' + r.cluster.n + ' ' + esc(r.cluster.ind) + ' names near the top — these move together; treat the group as ONE bet. Highest-scored of the group: ' + esc(r.cluster.best) + '">×' + r.cluster.n + '</span>' : '') + '</td>' +
+    (r.cluster ? '<span class="clusterchip" title="One of ' + r.cluster.n + ' ' + esc(r.cluster.ind) + ' names near the top — these move together; treat the group as ONE bet. Highest-ranked of the group: ' + esc(r.cluster.best) + '">×' + r.cluster.n + '</span>' : '') + '</td>' +
     '<td title="' + esc(r.industry || '') + '">' + esc((r.name||'').slice(0,32)) + '</td><td style="color:var(--muted)">' + esc(r.sector||'') + '</td>' +
     '<td style="color:var(--muted)">' + esc(r.bucket) + '</td>' +
     '<td>' + (r.style ? '<span class="styletag" style="color:' + (r.style === 'DEEP VALUE' ? '#4489c8' : r.style === 'COMPOUNDER' ? '#4aa869' : '#bd8a1e') + '">' + r.style + '</span>' : '') +
       (r.fxSuspect ? ' <span class="clusterchip" title="Reports earnings in a foreign currency against a dollar share price, so forward P/E, EV/EBITDA and dividend yield came back several times too low. Those four are blanked rather than shown wrong. Trailing P/E, P/B and ROE are ratios of like-for-like figures and remain trustworthy.">FX</span>' : '') + '</td>' +
-    '<td class="sc v" title="' + esc(r.vTip) + '">' + r.v + '</td>' +
-    '<td class="sc qq" title="' + esc(r.qTip) + '">' + r.q + '</td>' +
+    (r.burning
+      ? '<td colspan="3" class="sc" style="color:' + (r.runway == null ? 'var(--muted)' : r.runway < 1 ? 'var(--bad)' : r.runway < 2 ? 'var(--accent)' : 'var(--ink)') + '" title="' + esc(r.burnTip) + '">burning cash · ' + (r.runway == null ? 'years left unknown' : (r.runway >= 10 ? '10+' : fmt(r.runway)) + ' yrs left') + '</td>'
+      : '<td class="sc" style="color:' + gcol(r.val) + '" title="' + esc(r.valTip) + '">' + (r.val ?? '—') + '</td>' +
+        '<td class="sc" style="color:' + gcol(r.qual) + '" title="' + esc(r.qualTip) + '">' + (r.qual ?? '—') + '</td>' +
+        '<td class="sc total">' + (r.avg ?? '—') + '</td>') +
+    '<td class="sc" style="color:' + (r.chkN === 0 ? 'var(--muted)' : r.chkFail === 0 ? 'var(--good)' : r.chkFail >= 2 ? 'var(--bad)' : 'var(--ink)') + '" title="' + esc(r.chkTip) + '">' + r.chk + '/' + r.chkN + '</td>' +
     '<td class="sc mm" title="' + esc(r.mTip) + '">' + r.m + '</td>' +
-    '<td class="sc total">' + r.total + '</td>' +
-    '<td class="sc" style="font-size:14px;color:' + (r.relOk ? 'var(--ink)' : 'var(--muted)') + '" title="' + esc(r.relTip) + '">' + r.rel + '</td>' +
     '<td class="num">' + cap(r.marketCap) + '</td>' +
-    '<td class="num">' + fmt(r.pe) + '</td><td class="num">' + fmt(r.fwdPe) + '</td>' +
+    '<td class="num' + (r.pePeer ? ' sc" title="' + esc(r.pePeer) : '') + '">' + fmt(r.pe) + '</td><td class="num">' + fmt(r.fwdPe) + '</td>' +
     '<td class="num">' + fmt(r.evEbitda) + '</td><td class="num">' + fmt(r.pb,2) + '</td>' +
     '<td class="num">' + (r.divYield ? fmt(r.divYield,2)+'%' : '—') + '</td>' +
+    (r.netBuyback == null ? '<td class="sc" title="' + esc(r.shSrc || 'No share count for this company in SEC filings or Yahoo statements.') + '">—</td>'
+      : '<td class="num sc" style="color:' + (r.netBuyback >= 1 ? 'var(--good)' : r.netBuyback <= -5 ? 'var(--bad)' : 'var(--muted)') + '" title="Share count ' + (r.shCagr > 0 ? 'rising ' + fmt(r.shCagr) : r.shCagr < 0 ? 'falling ' + fmt(-r.shCagr) : 'flat, 0') + '% a year. ' + esc(r.shSrc) + '.' + (r.repurchase > 0 ? ' Spent $' + cap(r.repurchase) + ' on repurchases in ' + r.repYear + '.' : '') + (r.netBuyback <= -5 ? ' A count rising this fast means new stock, an acquisition paid in shares, or a recent IPO.' : '') + '">' + (r.netBuyback > 0 ? '+' : '') + fmt(r.netBuyback) + '%</td>') +
     (r.fxSuspect ? '<td>—</td>' : r.payout != null
-      ? '<td class="num sc" style="color:' + (r.payout >= 2 ? 'var(--good)' : r.payout < 0 ? 'var(--bad)' : 'var(--ink)') + '" title="Dividend ' + fmt(r.divYield || 0, 2) + '% + net buybacks ' + (r.netBuyback > 0 ? '+' : '') + fmt(r.netBuyback) + '% a year = ' + fmt(r.payout) + '%. Share count from ' + esc(r.shSrc) + '.' + (r.repurchase > 0 ? ' Spent $' + cap(r.repurchase) + ' on repurchases in ' + r.repYear + '.' : '') + (r.netBuyback < 0 ? ' The share count is rising: new stock, an acquisition paid in shares, or a recent IPO.' : '') + '">' + fmt(r.payout) + '%</td>'
+      ? '<td class="num sc" style="color:' + (r.payout >= 2 ? 'var(--good)' : r.payout < 0 ? 'var(--bad)' : 'var(--ink)') + '" title="Dividend ' + fmt(r.divYield || 0, 2) + '% + net buybacks ' + (r.netBuyback > 0 ? '+' : '') + fmt(r.netBuyback) + '% a year = ' + fmt(r.payout) + '%.' + (r.netBuyback < 0 ? ' The share count is rising, which takes away from what the dividend pays.' : '') + '">' + fmt(r.payout) + '%</td>'
       : '<td class="num sc" style="color:var(--muted)" title="Dividend only. No share history for this company, so buybacks are not counted.">' + (r.divYield ? fmt(r.divYield, 2) + '%' : '—') + '</td>') +
     (r.de == null ? '<td>—</td>' : '<td class="num" style="color:' + (r.de <= 50 ? 'var(--good)' : r.de >= 200 ? 'var(--bad)' : 'var(--ink)') + '">' + (r.de/100).toFixed(2) + 'x</td>') +
     (r.margin == null ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.secMargin != null ? (r.margin >= r.secMargin ? 'var(--good)' : 'var(--bad)') : 'var(--ink)') + '" title="' +
@@ -660,19 +804,17 @@ function render() {
         (r.accrual ? ' <span style="color:var(--bad)" title="Reported profit is not backed by operating cash flow (cash < 80% of net income) — earnings quality warning (Sloan 1996)">ACCR</span>' : '') + '</td>') +
     (r.insNetPct == null || (r.insBuys === 0 && r.insSells === 0) ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.insNetPct > 0 ? 'var(--good)' : r.insNetPct < 0 ? 'var(--bad)' : 'var(--muted)') + '" title="' + r.insBuys + ' insider buys, ' + r.insSells + ' sells in 6 months; net change in insider holdings ' + fmt(r.insNetPct) + '%">' + (r.insNetPct > 0 ? 'buy' : r.insNetPct < 0 ? 'sell' : 'flat') + '</td>') +
     (r.news == null ? '<td>—</td>' : '<td class="num sc" style="color:' + (r.news > 0 ? 'var(--good)' : r.news < 0 ? 'var(--bad)' : 'var(--muted)') + '" title="' + esc(r.newsTip) + '">' + (r.news > 0 ? '+' : '') + r.news + '</td>') +
-    (r.shCagr == null ? '<td' + (r.shSrc ? ' class="sc" title="' + esc(r.shSrc) + '"' : '') + '>—</td>' : '<td class="num sc" title="' + esc(r.shSrc) + '" style="color:' + (r.shCagr <= -1 ? 'var(--good)' : r.shCagr >= 5 ? 'var(--bad)' : 'var(--muted)') + '">' + (r.shCagr > 0 ? '+' : '') + fmt(r.shCagr) + '%</td>') +
     '<td class="num">' + fmt(r.shortPct) + '%</td>' +
     '<td class="num">' + (r.mf ?? '—') + '</td>' +
-    '<td class="num" style="color:' + (r.covOk ? 'var(--muted)' : 'var(--bad)') + '">' + r.cov + '/16</td>' +
     '<td class="num">' + fmt(r.peg,2) + '</td><td class="num">' + fmt(r.beta,2) + '</td></tr>').join('');
 }
 document.querySelectorAll('th[data-k]').forEach(th => th.addEventListener('click', () => {
   const k = th.dataset.k;
-  const asc = ['sym','name','sector','bucket','mf','style'];
+  const asc = ['sym','name','sector','bucket','mf','style','chkFail'];
   sortDir = (sortK === k) ? -sortDir : (asc.includes(k) ? 1 : -1);
   sortK = k; render();
 }));
-['q','sector','bucket','style','minTotal'].forEach(id => document.getElementById(id).addEventListener('input', render));
+['q','sector','bucket','style','show','checks'].forEach(id => document.getElementById(id).addEventListener('input', render));
 render();
 ${CARD_JS}
 </script></body></html>`;
@@ -680,41 +822,45 @@ ${CARD_JS}
 writeFileSync(new URL('./screener.html', import.meta.url), html);
 
 // ── monthly snapshot ───────────────────────────────────────────────────────
-// One file per month holding every company's inputs, test results and price,
-// so the scores can be checked later against what the stocks went on to do.
-// The page holds only today's numbers, and testing today's fundamentals
-// against past returns runs the experiment backwards.
+// One file per month holding every company's inputs, grades and price, so the
+// grades can be checked later against what the stocks went on to do. The page
+// holds only today's numbers, and testing today's fundamentals against past
+// returns runs the experiment backwards.
 //
 // The first build of a month writes the file. Later builds leave it alone: a
 // snapshot records what was known on that date. Companies that delist stay in
 // the old files, which keeps the later test from counting survivors only.
 // Nothing from notes.json goes in, so the files are safe to publish.
+//
+// The raw inputs are all here, so any other scoring rule can be worked out
+// from an old file, including the fixed cutoffs this page used before.
 {
     const dir = new URL('./snapshots/', import.meta.url);
     mkdirSync(dir, { recursive: true });
     const ym = new Date().toISOString().slice(0, 7);
     const file = new URL('./screener-' + ym + '.json.gz', dir);
     if (!existsSync(file) && rows.length > 1000) {
-        const codes = (tip) => String(tip || '').split('\n').filter(Boolean).map(l => l.startsWith('PASS') ? 1 : l.startsWith('fail') ? 0 : null);
-        const labels = (tip) => String(tip || '').split('\n').filter(Boolean).map(l => l.slice(6).split(':')[0]);
         const num = (v) => (v == null || !isFinite(v)) ? null : +(+v).toFixed(3);
-        const first = rows[0];
         const snap = {
             takenAt: new Date().toISOString(),
-            note: 'Scores and inputs as they stood on takenAt. Test arrays hold 1 = pass, 0 = fail, null = not answerable, in the order given in tests.',
-            tests: { v: labels(first.vTip), q: labels(first.qTip), m: labels(first.mTip), rel: labels(first.relTip) },
+            format: 2,
+            note: 'Grades and inputs as they stood on takenAt. val and qual run 0 to 100 and are the average of the ranks in g.v and g.q, which follow the order of tests.value and tests.quality (null = not asked or no data). c holds the checks: 1 = pass, 0 = fail, null = not answerable, in the order of tests.checks, or of tests.survival when burning is true. m follows tests.momentum. Money fields (fcf, ocf, cash, debt, ebitda) are in finCcy.',
+            tests: { value: VALUE.map(m => m.label), quality: QUALITY.map(m => m.label), checks: CHECKS, survival: SURVIVAL, momentum: MOMENTUM, minPeers: MIN_PEERS },
             rows: rows.map(r => ({
-                sym: r.sym, name: r.name, sector: r.sector, industry: r.industry, bucket: r.bucket,
+                sym: r.sym, name: r.name, sector: r.sector, industry: r.industry, bucket: r.bucket, group: r.group,
                 price: num(r.price), marketCap: r.marketCap ?? null,
                 pe: num(r.pe), fwdPe: num(r.fwdPe), pb: num(r.pb), ps: num(r.ps), evEbitda: num(r.evEbitda),
                 divYield: num(r.divYield), payout: num(r.payout), shCagr: num(r.shCagr),
                 de: num(r.de), roe: num(r.roe), roa: num(r.roa), margin: num(r.margin), grossM: num(r.grossM), opM: num(r.opM),
-                currentRatio: num(r.currentRatio), revG: num(r.revG), earnG: num(r.earnG), fcf: r.fcf ?? null,
+                currentRatio: num(r.currentRatio), revG: num(r.revG), earnG: num(r.earnG),
+                fcf: r.fcf ?? null, ocf: r.ocf ?? null, cash: r.cash ?? null, debt: r.debt ?? null, ebitda: r.ebitda ?? null, finCcy: r.finCcy ?? null,
+                fcfY: num(r.fcfY), ocfY: num(r.ocfY),
                 w52: num(r.w52), high52: num(r.high52), shortPct: num(r.shortPct), beta: num(r.beta), insNetPct: num(r.insNetPct),
-                v: r.v, q: r.q, m: r.m, total: r.total, cov: r.cov, rel: r.rel, relCov: r.relCov,
-                style: r.style ?? null, fx: !!r.fxSuspect, accrual: r.accrual ?? null,
+                val: r.val, qual: r.qual, avg: r.avg, chk: r.chk, chkN: r.chkN, m: r.m, tier: r.tier,
+                burning: !!r.burning, runway: r.runway ?? null,
+                style: r.style || null, fx: !!r.fxSuspect, accrual: r.accrual ?? null,
                 cyc: r.cyc?.flag ?? null, cyc2: r.cyc2?.flag ?? null,
-                t: { v: codes(r.vTip), q: codes(r.qTip), m: codes(r.mTip), rel: codes(r.relTip) },
+                g: { v: r.valRanks, q: r.qualRanks }, c: r.chkCodes, mt: r.mCodes,
             })),
         };
         const gz = gzipSync(JSON.stringify(snap));
@@ -722,11 +868,19 @@ writeFileSync(new URL('./screener.html', import.meta.url), html);
         console.log('snapshot written: snapshots/screener-' + ym + '.json.gz, ' + rows.length + ' companies, ' + Math.round(gz.length / 1024) + ' KB');
     }
 }
-// Top candidates for the news scorer (fetch-news.mjs reads this — keep format)
-writeFileSync(new URL('./top-list.json', import.meta.url),
-    JSON.stringify(rows.filter(r => r.covOk && r.total >= 9).slice(0, 150).map(r => r.sym)));
-// Top candidates for statement history (fetch-fts.mjs): score leaders + best MF ranks
-const ftsSet = new Set(rows.filter(r => r.covOk && r.total >= 9).slice(0, 300).map(r => r.sym));
+// Top-ranked companies for the news scorer (fetch-news.mjs reads this — keep format)
+const leaders = rows.filter(r => r.tier === 2 && r.chkFail <= 1);
+writeFileSync(new URL('./top-list.json', import.meta.url), JSON.stringify(leaders.slice(0, 150).map(r => r.sym)));
+// Statement history (fetch-fts.mjs): the grade leaders, the best MF ranks, and
+// large companies with no share count in the SEC file (Visa and Berkshire
+// report one count per share class and no total).
+const ftsSet = new Set(leaders.slice(0, 300).map(r => r.sym));
 for (const r of mfEligible.slice(0, 300)) ftsSet.add(r.sym);
+for (const r of rows) if ((r.marketCap || 0) >= 10e9 && !BUYBACKS[normSym(r.sym)]) ftsSet.add(r.sym);
 writeFileSync(new URL('./fts-list.json', import.meta.url), JSON.stringify([...ftsSet]));
-console.log(`screener.html written — ${rows.length} companies; Total>=10: ${rows.filter(r => r.total >= 10).length}, >=12: ${rows.filter(r => r.total >= 12).length}; clusters: ${clusters.length ? clusters.map(([i, l]) => `${i} x${l.length}`).join(', ') : 'none'}; MF top: ${mfEligible.slice(0, 5).map(r => r.sym).join(', ')}`);
+{
+    const graded = rows.filter(r => r.tier === 2);
+    console.log(`screener.html written — ${rows.length} companies: ${graded.length} graded, ${rows.filter(r => r.tier === 1).length} burning cash, ${rows.filter(r => r.tier === 0).length} too thin to grade; `
+        + `Avg>=60: ${graded.filter(r => r.avg >= 60).length}, of which at most one check failed: ${graded.filter(r => r.avg >= 60 && r.chkFail <= 1).length}; `
+        + `clusters: ${clusters.length ? clusters.map(([i, l]) => `${i} x${l.length}`).join(', ') : 'none'}; MF top: ${mfEligible.slice(0, 5).map(r => r.sym).join(', ')}`);
+}
