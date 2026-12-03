@@ -113,6 +113,14 @@ async function fundamentals(sym) {
         roe: pct(fd.returnOnEquity),
         de: fd.debtToEquity ?? null,               // percent, e.g. 45.3 = 0.45x; NEGATIVE = negative equity
         fcf: fd.freeCashflow ?? null,
+        // Cash figures for the last twelve months, in the company's reporting
+        // currency. finCcy and ccy let the build tell when that currency is
+        // not the one the share price is quoted in.
+        ocf: fd.operatingCashflow ?? null,
+        cash: fd.totalCash ?? null,
+        debt: fd.totalDebt ?? null,
+        ebitda: fd.ebitda ?? null,
+        finCcy: fd.financialCurrency ?? null, ccy: p.currency ?? null,
         margin: pct(fd.profitMargins),
         // quality
         roa: pct(fd.returnOnAssets),
@@ -138,6 +146,10 @@ async function fundamentals(sym) {
     };
 }
 
+// A cached file written before these fields were saved is stale whatever its age.
+const NEEDS = ['ocf', 'cash', 'finCcy'];
+const complete = (f) => { try { const j = JSON.parse(readFileSync(f, 'utf8')); return NEEDS.every(k => k in j); } catch (_) { return false; } };
+
 const uni = await universe();
 console.log(`universe: ${uni.length} symbols`);
 let ok = 0, cached = 0, failed = 0;
@@ -149,7 +161,7 @@ async function worker() {
         const t = queue.shift();
         if (!t) return;
         const f = new URL(`./${t.sym.replace(/[^A-Za-z0-9.-]/g, '_')}.json`, DIR);
-        if (!force && fresh(f, 20 * 3600e3)) { cached++; continue; }
+        if (!force && fresh(f, 20 * 3600e3) && complete(f)) { cached++; continue; }
         let data = null, lastErr = null;
         for (let attempt = 0; attempt < 2 && !data; attempt++) {
             try { data = await fundamentals(t.sym); }
