@@ -1144,7 +1144,7 @@ footer { color:var(--muted); margin-top:24px; font-size:11px; line-height:1.6; b
 details summary { cursor:pointer; color:var(--muted); margin:14px 0 6px; }
 </style></head><body><div class="wrap">
 <div class="hdr">
-  <h1>ECONOMICS MONITOR <span style="color:var(--muted)">— real world · <a href="screener.html" style="color:var(--accent)">value screener →</a></span></h1>
+  <h1>ECONOMICS MONITOR <span style="color:var(--muted)">— real world · <a href="screener.html" style="color:var(--accent)">value screener →</a> · <a href="baskets.html" style="color:var(--accent)">baskets →</a></span></h1>
   <span id="built" style="font-size:11px;color:var(--muted);" title="When this page was last rebuilt. Green = fresh (hourly task healthy). Red = the task may have stopped — run run.ps1 or: schtasks /run /tn MacroMonitor"></span>
 </div>
 <div class="readouts">

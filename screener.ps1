@@ -1,4 +1,5 @@
-# Refreshes screener data (20h cache per ticker) and rebuilds screener.html.
+# Refreshes screener data (20h cache per ticker) and rebuilds screener.html,
+# then the foreign stocks and cash flow figures behind baskets.html.
 # Usage: .\screener.ps1 [-Force] [-NoOpen]
 param([switch]$Force, [switch]$NoOpen)
 # Refuse to overlap. The first screener fetch runs 1-2 HOURS, so the collision
@@ -16,4 +17,13 @@ node build-screener.mjs
 node fetch-fts.mjs
 node fetch-news.mjs
 node build-screener.mjs
-if ($? -and -not $NoOpen) { Start-Process "$here\screener.html" }
+$ok = $?
+# Baskets. These read what the screener just wrote. The first run takes about
+# 30 minutes, later ones a few.
+node fetch-foreign.mjs
+node fetch-cashflow.mjs
+node fetch-dividends.mjs
+node fetch-funds.mjs
+node fetch-track.mjs
+node build-baskets.mjs
+if ($ok -and -not $NoOpen) { Start-Process "$here\screener.html" }

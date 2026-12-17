@@ -103,6 +103,8 @@ async function fundamentals(sym) {
         quoteType: p.quoteType ?? null,
         // Yahoo's classification is far more accurate than the NASDAQ feed's
         ySector: ap.sector ?? null, industry: ap.industry ?? null,
+        // Headquarters country and full name, for the US and foreign baskets.
+        country: ap.country ?? null, longName: p.longName ?? null,
         employees: ap.fullTimeEmployees ?? null,
         isCefText: /closed-?end/i.test(ap.longBusinessSummary ?? ''),
         pe: sd.trailingPE ?? null, fwdPe: ks.forwardPE ?? null,
@@ -147,7 +149,7 @@ async function fundamentals(sym) {
 }
 
 // A cached file written before these fields were saved is stale whatever its age.
-const NEEDS = ['ocf', 'cash', 'finCcy'];
+const NEEDS = ['ocf', 'cash', 'finCcy', 'country'];
 const complete = (f) => { try { const j = JSON.parse(readFileSync(f, 'utf8')); return NEEDS.every(k => k in j); } catch (_) { return false; } };
 
 const uni = await universe();

@@ -4,9 +4,18 @@ config.json
 # fetched data caches & generated pages — every script rebuilds these
 data/
 data-screener/
+data-foreign/
+data-cashflow/
+data-dividends/
 node_modules/
 dashboard.html
 screener.html
+baskets.html
+screener-rows.json
+foreign.json
+funds.json
+fx.json
+track.json
 calendar.json
 debt.json
 compare.json

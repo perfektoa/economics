@@ -44,6 +44,8 @@ Everything on this page updates itself hourly. Every cell is coloured by its per
 
 ![Screener](docs/screenshots/screener.png)
 
+**And builds 16 stock baskets by rule**, in the style of well-known ETFs: Cash Cows, Shareholder Yield, Dividend Growers, Quality, Value and Momentum for the US and again for 22 foreign developed markets, plus High Dividend, Low Beta, US small-company Cash Cows and Greenblatt's Magic Formula. It covers about 3,400 US and 2,700 foreign companies, with every figure converted to dollars and foreign companies held through their home listing. Each basket prints its rule, what the real fund does differently, its sector and country mix, and whether each of the fund's ten largest holdings made it in, with the reason when it did not. The baskets are saved once a month and measured from then on against the real fund, with dividends. Nothing is tested on past prices, because picking with today's figures and then looking backwards always looks good.
+
 ---
 
 ## Things it found
@@ -70,7 +72,7 @@ The interesting work was rarely the charts. It was making eleven sources with el
 - **API quirks, each caught by verification rather than luck.** Statistics Canada returns requested vectors sorted by ID, not request order — positional matching handed the "top quintile share" label the mean-dollars series. World Bank aggregates ("OECD members", "North America") carry ordinary country codes and had to be excluded through the country registry's region flag. Eurostat rejects any query whose dimensions it didn't declare, so each dataset's structure is discovered first.
 - **Frequency-aware staleness.** A flat 30-month cutoff silently dropped every annual series two and a half years into a normal publication cycle. The allowance is now three times each series' own observation gap.
 - **Honest labels.** Canada's "top 20%" is a quintile and is labelled so; WID estimates are marked "(WID)"; Canadian dollars render as `C$`; a mean is called a mean. A number that reads wrong is worse than a missing one.
-- **Zero dependencies beyond one npm package** (`yahoo-finance2`). The charts are hand-written SVG. The site is two static HTML files. A smoke test renders every chart headlessly and fails on a NaN coordinate or a missing section.
+- **Zero dependencies beyond one npm package** (`yahoo-finance2`). The charts are hand-written SVG. The site is three static HTML files. A smoke test renders every chart headlessly and fails on a NaN coordinate or a missing section.
 
 ## Architecture
 
@@ -88,6 +90,9 @@ flowchart LR
     data --> screen[build-screener.mjs\nindustry grades · checks · cycle flags]
     build --> html[dashboard.html]
     screen --> html2[screener.html]
+    screen --> bask[build-baskets.mjs\nbasket rules · fund comparison]
+    data --> bask
+    bask --> html3[baskets.html]
     build --> alerts[check-alerts.mjs\nedge-triggered ntfy pushes]
     task[Task Scheduler\nhourly · daily] --> fetch
 ```
@@ -102,7 +107,7 @@ Everything is a plain `.mjs` script reading and writing JSON files. There is not
 2. **Download this repo**: green **Code** button → **Download ZIP** → unzip anywhere.
 3. **Double-click `setup.bat`**.
 
-Setup asks for one thing — a free FRED API key (it shows the link; signup takes a minute) — then offers hourly auto-updates, builds everything, and puts an **Economics Monitor** shortcut on the desktop. The screener is a separate opt-in because its first build downloads data for 4,500 companies (1–2 hours); say no and nothing screener-related ever runs.
+Setup asks for one thing — a free FRED API key (it shows the link; signup takes a minute) — then offers hourly auto-updates, builds everything, and puts an **Economics Monitor** shortcut on the desktop. The screener is a separate opt-in because its first build downloads data for 4,500 companies (1–2 hours), and the baskets add about 2,600 foreign ones (30 minutes more); say no and nothing screener-related ever runs.
 
 Mac/Linux: everything except the FINRA margin fetch is plain Node — `npm install`, copy `config.example.json` to `config.json` with your key, run the `fetch-*.mjs` scripts, then `node build-dashboard.mjs`.
 
@@ -115,7 +120,7 @@ Give setup an [ntfy.sh](https://ntfy.sh) topic and your phone is told only when 
 | Source | What | Key |
 |---|---|---|
 | FRED (St. Louis Fed) | US and world macro series, BEA spending by function | free key |
-| Yahoo Finance | indices, commodities, FX, stock fundamentals | none |
+| Yahoo Finance | indices, commodities, FX, stock fundamentals, foreign listings, twelve-month cash flow, dividend history, ETF holdings | none |
 | FINRA | margin debt, monthly | none |
 | SEC EDGAR | share counts and repurchases for ~5,000 US filers | none |
 | IMF DataMapper | debt/GDP, 194 countries, projections to 2031 | none |

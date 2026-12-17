@@ -687,7 +687,7 @@ footer { color:var(--muted); margin-top:18px; font-size:11px; line-height:1.6; b
 .count { color:var(--muted); margin-left:auto; }
 </style></head><body><div class="wrap"><div class="pin">
 <h1>VALUE SCREENER <span style="color:var(--muted)">— real world</span></h1>
-<div class="sub">${rows.length.toLocaleString()} US common stocks (mega → micro cap) · value and quality graded against each company's own industry · data ${asOf} UTC · <a href="dashboard.html" style="color:var(--accent)">economics monitor →</a></div>
+<div class="sub">${rows.length.toLocaleString()} US common stocks (mega → micro cap) · value and quality graded against each company's own industry · data ${asOf} UTC · <a href="dashboard.html" style="color:var(--accent)">economics monitor →</a> · <a href="baskets.html" style="color:var(--accent)">baskets →</a></div>
 ${clusterBanner ? `<div class="banner"><b style="color:var(--bad)">ONE BET, SEVERAL TICKERS:</b> ${clusterBanner}. Names in one industry rise and fall together — treat each group as a single idea, not independent picks.</div>` : ''}
 ${readingList.length ? `<div style="background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin-bottom:10px;">
 <div style="color:var(--accent);font-weight:700;margin-bottom:5px;">START HERE — one name per distinct bet, highest average grade, cleanest first</div>
@@ -896,6 +896,16 @@ writeFileSync(new URL('./screener.html', import.meta.url), html);
         console.log('snapshot written: snapshots/screener-' + ym + '.json.gz, ' + rows.length + ' companies, ' + Math.round(gz.length / 1024) + ' KB');
     }
 }
+// Cleaned rows for the Baskets page (build-baskets.mjs reads this).
+writeFileSync(new URL('./screener-rows.json', import.meta.url), JSON.stringify({ builtAt: new Date().toISOString(), rows: rows.map(r => ({
+    sym: r.sym, name: r.longName || r.name, listName: r.name, country: r.country ?? null, sector: r.sector, industry: r.industry, group: r.group,
+    price: r.price, marketCap: r.marketCap ?? null, ccy: r.ccy ?? null, finCcy: r.finCcy ?? null,
+    pe: r.pe ?? null, fwdPe: r.fwdPe ?? null, pb: r.pb ?? null, divYield: r.divYield ?? null,
+    roe: r.roe ?? null, roa: r.roa ?? null, de: r.de ?? null, grossM: r.grossM ?? null, opM: r.opM ?? null,
+    margin: r.margin ?? null, cash: r.cash ?? null, debt: r.debt ?? null, ebitda: r.ebitda ?? null, w52: r.w52 ?? null, beta: r.beta ?? null,
+    shCagr: r.shCagr ?? null,
+    val: r.val ?? null, qual: r.qual ?? null, mf: r.mf ?? null, burning: !!r.burning, risk: r.risk,
+})) }));
 // Top-ranked companies for the news scorer (fetch-news.mjs reads this — keep format)
 const leaders = rows.filter(r => r.tier === 2 && r.chkFail <= 1);
 writeFileSync(new URL('./top-list.json', import.meta.url), JSON.stringify(leaders.slice(0, 150).map(r => r.sym)));
